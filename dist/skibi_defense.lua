@@ -2,10 +2,10 @@
     Skibi Defense Automation Suite (Bundled Single-File Distribution)
     AUTO-GENERATED FILE - DO NOT EDIT DIRECTLY.
     Edit modular sources under src/ and rebuild with: python3 tools/bundle.py
-    Version: 0.2.0
+    Version: 0.3.0
     Entry: init
-    Modules: 8
-    Source-SHA256: b4ad9178bd57
+    Modules: 10
+    Source-SHA256: bb696f84d8da
 ]]--
 
 local function __SKIBI_DEFENSE_BUNDLE__()
@@ -77,10 +77,23 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 autoAbility = false,
                 maxDistance = 120,
                 updateInterval = 0.2,
+                pilotMode = "boss_only",
+                preferredUnit = "",
+                exitWhenNoEnemies = false,
+                targetMode = "boss_first",
+                movementMode = "stationary",
+                leashRadius = 80,
+                keepMinDistance = 35,
+                aoeRadius = 120,
+                saveUltForBoss = true,
+                ultCooldownThreshold = 60,
+                stickinessEnabled = true,
             },
             skillScheduler = {
                 enabled = false,
                 tickInterval = 0.25,
+                chainBufferSec = 0.3,
+                defaultChainDurationSec = 8,
                 rules = {},
             },
             macro = {
@@ -3292,10 +3305,10 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = nil,
                 aliases = { "G-Man 5.0", "GToilet 5.0" },
                 skills = {
-                    Core = { slot = 1, range = 999, cooldown = 100, coneAngleDeg = 360 },
-                    HeavyPunch = { slot = 2, range = 45, cooldown = 25, coneAngleDeg = 35 },
-                    Combo = { slot = 3, range = 35, cooldown = 10, coneAngleDeg = 15 },
-                    Laser = { slot = 4, range = 140, cooldown = 0.4, coneAngleDeg = 20 },
+                    Core = { slot = 1, range = 999, cooldown = 100, coneAngleDeg = 360, priority = 100, isUltimate = true },
+                    HeavyPunch = { slot = 2, range = 45, cooldown = 25, coneAngleDeg = 35, priority = 80 },
+                    Combo = { slot = 3, range = 35, cooldown = 10, coneAngleDeg = 15, priority = 60 },
+                    Laser = { slot = 4, range = 140, cooldown = 0.4, coneAngleDeg = 20, priority = 30 },
                 },
             },
             ["Upgraded DJ Toilet Mech"] = {
@@ -3305,8 +3318,8 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = nil,
                 aliases = { "DJ Toilet Mech", "UDJTM" },
                 skills = {
-                    SonicBlast = { slot = 1, range = 80, cooldown = 15, coneAngleDeg = 45 },
-                    BassDrop = { slot = 2, range = 100, cooldown = 35, coneAngleDeg = 360 },
+                    SonicBlast = { slot = 1, range = 80, cooldown = 15, coneAngleDeg = 45, priority = 50 },
+                    BassDrop = { slot = 2, range = 100, cooldown = 35, coneAngleDeg = 360, priority = 80 },
                 },
             },
             ["Upgraded Colossal TV Guy"] = {
@@ -3316,9 +3329,9 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = nil,
                 aliases = { "Astro Upgraded Titan TV Man", "Upgraded Titan TV Man", "UTTVM" },
                 skills = {
-                    RedScreen = { slot = 1, range = 110, cooldown = 30, coneAngleDeg = 60 },
-                    SwordSlash = { slot = 2, range = 45, cooldown = 12, coneAngleDeg = 40 },
-                    CoreBeam = { slot = 3, range = 180, cooldown = 45, coneAngleDeg = 20 },
+                    RedScreen = { slot = 1, range = 110, cooldown = 30, coneAngleDeg = 60, priority = 75 },
+                    SwordSlash = { slot = 2, range = 45, cooldown = 12, coneAngleDeg = 40, priority = 60 },
+                    CoreBeam = { slot = 3, range = 180, cooldown = 45, coneAngleDeg = 20, priority = 90 },
                 },
             },
             ["Upgraded Speaker Mech"] = {
@@ -3328,8 +3341,8 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = nil,
                 aliases = { "Speaker Mech" },
                 skills = {
-                    Soundwave = { slot = 1, range = 70, cooldown = 14, coneAngleDeg = 50 },
-                    Blaster = { slot = 2, range = 120, cooldown = 1.5, coneAngleDeg = 20 },
+                    Soundwave = { slot = 1, range = 70, cooldown = 14, coneAngleDeg = 50, priority = 70 },
+                    Blaster = { slot = 2, range = 120, cooldown = 1.5, coneAngleDeg = 20, priority = 30 },
                 },
             },
             ["Ultimate Clockman"] = {
@@ -3339,7 +3352,7 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = "timestop",
                 aliases = { "Upgraded Titan Clockman", "UTCM Clock" },
                 skills = {
-                    TimeStop = { slot = 1, range = 999, cooldown = 90, coneAngleDeg = 360 },
+                    TimeStop = { slot = 1, range = 999, cooldown = 90, coneAngleDeg = 360, duration = 10 },
                 },
             },
             ["Clock Girl"] = {
@@ -3349,7 +3362,7 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 chainGroup = "slow",
                 aliases = { "Clockwoman", "Clock Woman" },
                 skills = {
-                    TimeSlow = { slot = 1, range = 999, cooldown = 45, coneAngleDeg = 360 },
+                    TimeSlow = { slot = 1, range = 999, cooldown = 45, coneAngleDeg = 360, duration = 8 },
                 },
             },
             ["Dancing Camera"] = {
@@ -4312,12 +4325,14 @@ local function __SKIBI_DEFENSE_BUNDLE__()
         local Constants = Import("game/constants")
         local StateScanner = Import("game/state_scanner")
         local ActionBridge = Import("game/action_bridge")
+        local SkillScheduler = Import("modules/skill_scheduler")
+        local UnitController = Import("modules/unit_controller")
 
         local App = {}
         App.__index = App
 
         App.Name = "SkibiDefense"
-        App.Version = "0.2.0"
+        App.Version = "0.3.0"
 
         --- Known Skibi Defense PlaceIds imported from game/constants.
         --- PlaceId 0 represents offline / Roblox Studio testing environments.
@@ -4420,9 +4435,32 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 scanner = scanner,
             })
 
+            -- Step 7: Initialize Combat Intelligence Modules (SkillScheduler, UnitController)
+            local skillScheduler = SkillScheduler.new({
+                env = Env,
+                logger = logger,
+                eventBus = eventBus,
+                config = config,
+                constants = Constants,
+                scanner = scanner,
+                bridge = bridge,
+            })
+
+            local unitController = UnitController.new({
+                env = Env,
+                logger = logger,
+                eventBus = eventBus,
+                config = config,
+                constants = Constants,
+                scanner = scanner,
+                bridge = bridge,
+            })
+
             eventBus:addCleanup(function()
+                skillScheduler:destroy()
+                unitController:destroy()
                 bridge:destroy()
-            end, "action_bridge_cleanup")
+            end, "combat_and_bridge_cleanup")
 
             local self = setmetatable({
                 Name = App.Name,
@@ -4439,6 +4477,8 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 Constants = Constants,
                 Scanner = scanner,
                 Bridge = bridge,
+                SkillScheduler = skillScheduler,
+                UnitController = unitController,
             }, App)
 
             Env.SetInstance(self)
@@ -4474,6 +4514,13 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                 end, "state_scanner_loop")
             end
 
+            if self.SkillScheduler then
+                self.SkillScheduler:start()
+            end
+            if self.UnitController then
+                self.UnitController:start()
+            end
+
             self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
             self.EventBus:emit("app:started", {
                 version = self.Version,
@@ -4495,6 +4542,18 @@ local function __SKIBI_DEFENSE_BUNDLE__()
 
             if self.EventBus and not self.EventBus:isDestroyed() then
                 self.EventBus:emit("app:unloading", { version = self.Version })
+            end
+
+            if self.SkillScheduler then
+                pcall(function()
+                    self.SkillScheduler:destroy()
+                end)
+            end
+
+            if self.UnitController then
+                pcall(function()
+                    self.UnitController:destroy()
+                end)
             end
 
             if self.Bridge then
@@ -4525,6 +4584,2014 @@ local function __SKIBI_DEFENSE_BUNDLE__()
         instance:start()
 
         return instance
+    end
+
+    -- Module: modules/skill_scheduler
+    __MODULES["modules/skill_scheduler"] = function(Import)
+        --- Multi-dimensional active skill scheduler with chain-stagger anti-overlap.
+        --- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+        local Constants = Import("game/constants")
+
+        local SkillScheduler = {}
+        SkillScheduler.__index = SkillScheduler
+
+        --------------------------------------------------------------------------------
+        -- Internal Helpers
+        --------------------------------------------------------------------------------
+
+        local function deepCopy(val)
+            if type(val) ~= "table" then
+                return val
+            end
+            local out = {}
+            for k, v in pairs(val) do
+                out[deepCopy(k)] = deepCopy(v)
+            end
+            return out
+        end
+
+        local function trim(str)
+            if type(str) ~= "string" then
+                return ""
+            end
+            return str:match("^%s*(.-)%s*$")
+        end
+
+        local function distance3D(a, b)
+            if not a or not b then
+                return math.huge
+            end
+            local ax = a.x or a.X or 0
+            local ay = a.y or a.Y or 0
+            local az = a.z or a.Z or 0
+            local bx = b.x or b.X or 0
+            local by = b.y or b.Y or 0
+            local bz = b.z or b.Z or 0
+            local dx = ax - bx
+            local dy = ay - by
+            local dz = az - bz
+            return math.sqrt(dx * dx + dy * dy + dz * dz)
+        end
+
+        local function getLivingEnemies(snap)
+            local out = {}
+            if not snap or type(snap.enemies) ~= "table" then
+                return out
+            end
+            for i = 1, #snap.enemies do
+                local e = snap.enemies[i]
+                if e and (e.hp == nil or e.hp > 0) then
+                    out[#out + 1] = e
+                end
+            end
+            return out
+        end
+
+        local function getLivingBosses(snap)
+            local out = {}
+            if not snap then
+                return out
+            end
+            if type(snap.activeBosses) == "table" and #snap.activeBosses > 0 then
+                for i = 1, #snap.activeBosses do
+                    local b = snap.activeBosses[i]
+                    if b and (b.hp == nil or b.hp > 0) then
+                        out[#out + 1] = b
+                    end
+                end
+                return out
+            end
+            if type(snap.enemies) == "table" then
+                for i = 1, #snap.enemies do
+                    local e = snap.enemies[i]
+                    if e and e.isBoss and (e.hp == nil or e.hp > 0) then
+                        out[#out + 1] = e
+                    end
+                end
+            end
+            return out
+        end
+
+        local function bossMatchesNames(boss, bossNames)
+            if type(bossNames) ~= "table" or #bossNames == 0 then
+                return true
+            end
+            local lowerName = string.lower(tostring(boss.name or ""))
+            for i = 1, #bossNames do
+                local kw = string.lower(trim(tostring(bossNames[i] or "")))
+                if kw ~= "" and lowerName:find(kw, 1, true) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        local function towerMatchesUnitName(constants, tower, unitName)
+            if unitName == nil or unitName == "" or unitName == "*" then
+                return true
+            end
+            local targetLower = string.lower(trim(tostring(unitName)))
+            if targetLower == "" or targetLower == "*" then
+                return true
+            end
+            local towerLower = string.lower(tostring(tower.name or ""))
+            if towerLower == targetLower or towerLower:find(targetLower, 1, true) then
+                return true
+            end
+            if constants and type(constants.matchUnit) == "function" then
+                local catTower = constants.matchUnit(tower.name)
+                local catRule = constants.matchUnit(unitName)
+                if catTower and catRule and catTower.name == catRule.name then
+                    return true
+                end
+            end
+            return false
+        end
+
+        local function resolveAbilityInfo(constants, tower, abilitySpec)
+            local matchedInst = nil
+            local matchedCat = nil
+            local catalogUnit = constants and constants.matchUnit and constants.matchUnit(tower.name) or nil
+
+            local isNum = (type(abilitySpec) == "number")
+            local lowerSpec = (type(abilitySpec) == "string") and string.lower(trim(abilitySpec)) or nil
+
+            if type(tower.abilities) == "table" then
+                for i = 1, #tower.abilities do
+                    local ab = tower.abilities[i]
+                    if isNum and ab.slot == abilitySpec then
+                        matchedInst = ab
+                        break
+                    elseif lowerSpec and string.lower(tostring(ab.name or "")) == lowerSpec then
+                        matchedInst = ab
+                        break
+                    end
+                end
+                if not matchedInst and abilitySpec == nil and #tower.abilities > 0 then
+                    matchedInst = tower.abilities[1]
+                end
+            end
+
+            if catalogUnit and type(catalogUnit.skills) == "table" then
+                for skillName, meta in pairs(catalogUnit.skills) do
+                    if isNum and meta.slot == abilitySpec then
+                        matchedCat = { name = skillName, meta = meta }
+                        break
+                    elseif lowerSpec and string.lower(skillName) == lowerSpec then
+                        matchedCat = { name = skillName, meta = meta }
+                        break
+                    elseif matchedInst and string.lower(skillName) == string.lower(tostring(matchedInst.name or "")) then
+                        matchedCat = { name = skillName, meta = meta }
+                        break
+                    end
+                end
+            end
+
+            local resolvedName = (matchedInst and matchedInst.name)
+                or (matchedCat and matchedCat.name)
+                or (type(abilitySpec) == "string" and abilitySpec)
+                or (isNum and ("slot_" .. tostring(abilitySpec)))
+                or "slot_1"
+
+            local resolvedSlot = (matchedInst and matchedInst.slot)
+                or (matchedCat and matchedCat.meta and matchedCat.meta.slot)
+                or (isNum and abilitySpec)
+                or 1
+
+            local resolvedCooldown = (matchedInst and matchedInst.cooldown and matchedInst.cooldown > 0 and matchedInst.cooldown)
+                or (matchedCat and matchedCat.meta and matchedCat.meta.cooldown)
+                or 0
+
+            local resolvedRange = (matchedInst and matchedInst.range and matchedInst.range > 0 and matchedInst.range)
+                or (matchedCat and matchedCat.meta and matchedCat.meta.range)
+                or 0
+
+            local resolvedDuration = (matchedCat and matchedCat.meta and matchedCat.meta.duration) or nil
+
+            local instReady = true
+            if matchedInst then
+                if matchedInst.ready == false or (type(matchedInst.remaining) == "number" and matchedInst.remaining > 0) then
+                    instReady = false
+                end
+            end
+
+            local abilityArg = abilitySpec
+            if abilityArg == nil then
+                abilityArg = (matchedInst and matchedInst.name) or (matchedCat and matchedCat.name) or resolvedSlot
+            end
+
+            return {
+                key = string.lower(tostring(resolvedName)),
+                name = resolvedName,
+                slot = resolvedSlot,
+                arg = abilityArg,
+                cooldown = resolvedCooldown,
+                range = resolvedRange,
+                duration = resolvedDuration,
+                instReady = instReady,
+                catalogUnit = catalogUnit,
+            }
+        end
+
+        --------------------------------------------------------------------------------
+        -- Wave Expression Parser & Preset Templates
+        --------------------------------------------------------------------------------
+
+        --- Parses wave specifications into a lookup set { [waveNum] = true }.
+        --- Supports:
+        ---   - array of numbers: { 15, 20, 25 }
+        ---   - lookup set: { [15] = true, [20] = true }
+        ---   - string expressions: "10, 15, 20-25, 30"
+        ---   - single number: 15
+        --- @param spec any
+        --- @return table|nil
+        function SkillScheduler.parseWaveSpec(spec)
+            if spec == nil then
+                return nil
+            end
+
+            local waveSet = {}
+            local count = 0
+
+            if type(spec) == "number" then
+                local n = math.floor(spec)
+                if n > 0 then
+                    waveSet[n] = true
+                    count = 1
+                end
+            elseif type(spec) == "string" then
+                local cleaned = spec:gsub(";", ",")
+                for token in cleaned:gmatch("[^,]+") do
+                    local part = trim(token)
+                    if part ~= "" then
+                        local aStr, bStr = part:match("^(%d+)%s*%-%s*(%d+)$")
+                        if aStr and bStr then
+                            local a = tonumber(aStr)
+                            local b = tonumber(bStr)
+                            if a and b then
+                                if a > b then
+                                    a, b = b, a
+                                end
+                                for w = a, b do
+                                    if not waveSet[w] then
+                                        waveSet[w] = true
+                                        count = count + 1
+                                    end
+                                end
+                            end
+                        else
+                            local single = tonumber(part)
+                            if single then
+                                local w = math.floor(single)
+                                if w > 0 and not waveSet[w] then
+                                    waveSet[w] = true
+                                    count = count + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            elseif type(spec) == "table" then
+                for k, v in pairs(spec) do
+                    if type(v) == "number" then
+                        local w = math.floor(v)
+                        if w > 0 and not waveSet[w] then
+                            waveSet[w] = true
+                            count = count + 1
+                        end
+                    elseif type(k) == "number" and v == true then
+                        local w = math.floor(k)
+                        if w > 0 and not waveSet[w] then
+                            waveSet[w] = true
+                            count = count + 1
+                        end
+                    end
+                end
+            end
+
+            if count == 0 then
+                return nil
+            end
+            return waveSet
+        end
+
+        --- Returns built-in ready-to-use skill scheduling rule templates.
+        --- @return table
+        function SkillScheduler.getPresetTemplates()
+            return deepCopy({
+                {
+                    id = "preset_boss_in_range_burst",
+                    name = "Boss 进射程自动爆发",
+                    enabled = true,
+                    priority = 90,
+                    unitName = "*",
+                    ability = 1,
+                    conditionLogic = "AND",
+                    requireBoss = true,
+                    requireEnemyInRange = true,
+                    bossHpPercentMin = 15,
+                    bossHpPercentMax = 100,
+                },
+                {
+                    id = "preset_clockman_timestop_chain",
+                    name = "Ultimate Clockman 时停链无缝接力",
+                    enabled = true,
+                    priority = 100,
+                    unitName = "Ultimate Clockman",
+                    ability = "TimeStop",
+                    conditionLogic = "AND",
+                    requireBoss = true,
+                    chainGroup = "timestop",
+                    chainStagger = true,
+                    chainDurationSec = 10,
+                    chainBufferSec = 0.3,
+                },
+                {
+                    id = "preset_high_pressure_waves",
+                    name = "高压波次(20/25/30波延迟3s)自动开大",
+                    enabled = true,
+                    priority = 80,
+                    unitName = "*",
+                    ability = 1,
+                    conditionLogic = "AND",
+                    waves = "20, 25, 30",
+                    waveDelaySec = 3,
+                    oncePerWave = true,
+                },
+                {
+                    id = "preset_emergency_base_control",
+                    name = "基地危急/快漏怪紧急控制",
+                    enabled = true,
+                    priority = 110,
+                    unitName = "Clock Girl",
+                    ability = "TimeSlow",
+                    conditionLogic = "OR",
+                    emergencyBaseHpPercent = 30,
+                    minPathProgress = 0.85,
+                    chainGroup = "slow",
+                    chainStagger = true,
+                    chainDurationSec = 8,
+                    chainBufferSec = 0.3,
+                },
+            })
+        end
+
+        --------------------------------------------------------------------------------
+        -- Constructor & Rule Management
+        --------------------------------------------------------------------------------
+
+        --- Creates a new SkillScheduler instance.
+        --- @param deps table|nil { env, logger, eventBus, config, constants, scanner, bridge, clock }
+        --- @return table
+        function SkillScheduler.new(deps)
+            deps = deps or {}
+            local self = setmetatable({
+                _env = deps.env,
+                _logger = deps.logger,
+                _eventBus = deps.eventBus,
+                _config = deps.config,
+                _constants = deps.constants or Constants,
+                _scanner = deps.scanner,
+                _bridge = deps.bridge,
+                _clock = deps.clock or os.clock,
+                _rules = {},
+                _nextRuleSeq = 1,
+                _cooldowns = {},
+                _chainLocks = {},
+                _ruleFiredWave = {},
+                _running = false,
+                _unsubs = {},
+                _loopHandle = nil,
+                _syncingConfig = false,
+            }, SkillScheduler)
+
+            self:syncFromConfig()
+            return self
+        end
+
+        function SkillScheduler:_normalizeRule(rule)
+            local copy = deepCopy(rule or {})
+            if type(copy.id) ~= "string" or trim(copy.id) == "" then
+                copy.id = "rule_" .. tostring(self._nextRuleSeq)
+                self._nextRuleSeq = self._nextRuleSeq + 1
+            end
+            if copy.enabled == nil then
+                copy.enabled = true
+            else
+                copy.enabled = (copy.enabled == true)
+            end
+            copy.priority = tonumber(copy.priority) or 0
+            copy.unitName = (copy.unitName ~= nil and copy.unitName ~= "") and tostring(copy.unitName) or "*"
+            if copy.ability == nil and copy.skill ~= nil then
+                copy.ability = copy.skill
+            end
+            local logic = string.upper(tostring(copy.conditionLogic or "AND"))
+            if logic ~= "OR" then
+                logic = "AND"
+            end
+            copy.conditionLogic = logic
+            return copy
+        end
+
+        function SkillScheduler:_syncToConfig()
+            if not self._config or self._syncingConfig then
+                return
+            end
+            self._syncingConfig = true
+            pcall(function()
+                self._config:set("skillScheduler.rules", deepCopy(self._rules))
+            end)
+            self._syncingConfig = false
+        end
+
+        function SkillScheduler:syncFromConfig()
+            if not self._config then
+                return
+            end
+            local cfgRules = self._config:get("skillScheduler.rules")
+            if type(cfgRules) == "table" then
+                self._rules = {}
+                for i = 1, #cfgRules do
+                    if type(cfgRules[i]) == "table" then
+                        self._rules[#self._rules + 1] = self:_normalizeRule(cfgRules[i])
+                    end
+                end
+            end
+        end
+
+        function SkillScheduler:addRule(rule)
+            if type(rule) ~= "table" then
+                return nil, "Rule must be a table"
+            end
+            local norm = self:_normalizeRule(rule)
+            local replaced = false
+            for i = 1, #self._rules do
+                if self._rules[i].id == norm.id then
+                    self._rules[i] = norm
+                    replaced = true
+                    break
+                end
+            end
+            if not replaced then
+                self._rules[#self._rules + 1] = norm
+            end
+            self:_syncToConfig()
+            return deepCopy(norm), nil
+        end
+
+        function SkillScheduler:updateRule(id, patch)
+            if type(id) ~= "string" or type(patch) ~= "table" then
+                return false, "Invalid id or patch"
+            end
+            for i = 1, #self._rules do
+                if self._rules[i].id == id then
+                    local merged = deepCopy(self._rules[i])
+                    for k, v in pairs(patch) do
+                        if k ~= "id" then
+                            merged[k] = deepCopy(v)
+                        end
+                    end
+                    self._rules[i] = self:_normalizeRule(merged)
+                    self:_syncToConfig()
+                    return true, deepCopy(self._rules[i])
+                end
+            end
+            return false, "Rule not found: " .. tostring(id)
+        end
+
+        function SkillScheduler:removeRule(id)
+            for i = 1, #self._rules do
+                if self._rules[i].id == id then
+                    table.remove(self._rules, i)
+                    self._ruleFiredWave[id] = nil
+                    self:_syncToConfig()
+                    return true
+                end
+            end
+            return false
+        end
+
+        function SkillScheduler:setRuleEnabled(id, enabled)
+            for i = 1, #self._rules do
+                if self._rules[i].id == id then
+                    self._rules[i].enabled = (enabled == true)
+                    self:_syncToConfig()
+                    return true
+                end
+            end
+            return false
+        end
+
+        function SkillScheduler:getRules()
+            return deepCopy(self._rules)
+        end
+
+        function SkillScheduler:clearRules()
+            self._rules = {}
+            self._ruleFiredWave = {}
+            self:_syncToConfig()
+        end
+
+        function SkillScheduler:getChainLock(group)
+            local lock = self._chainLocks[group]
+            if not lock then
+                return nil
+            end
+            local now = self._clock()
+            if now >= lock.untilTime then
+                return nil
+            end
+            return deepCopy(lock)
+        end
+
+        function SkillScheduler:getCooldownRemaining(towerId, abilityKey)
+            local key = tostring(towerId) .. ":" .. string.lower(tostring(abilityKey))
+            local readyAt = self._cooldowns[key]
+            if not readyAt then
+                return 0
+            end
+            local rem = readyAt - self._clock()
+            if rem < 0 then
+                return 0
+            end
+            return rem
+        end
+
+        function SkillScheduler:resetRuntimeState()
+            self._cooldowns = {}
+            self._chainLocks = {}
+            self._ruleFiredWave = {}
+        end
+
+        --------------------------------------------------------------------------------
+        -- Multi-Dimensional Condition Evaluator
+        --------------------------------------------------------------------------------
+
+        function SkillScheduler:_evaluateConditions(rule, snap, tower, abilityInfo)
+            local wave = snap.wave or 0
+            if rule.oncePerWave and self._ruleFiredWave[rule.id] == wave then
+                return false, "oncePerWave_already_fired"
+            end
+
+            local results = {}
+            local livingEnemies = getLivingEnemies(snap)
+            local livingBosses = getLivingBosses(snap)
+
+            -- Filter bosses by bossNames if specified
+            local matchingBosses = livingBosses
+            if type(rule.bossNames) == "table" and #rule.bossNames > 0 then
+                matchingBosses = {}
+                for i = 1, #livingBosses do
+                    if bossMatchesNames(livingBosses[i], rule.bossNames) then
+                        matchingBosses[#matchingBosses + 1] = livingBosses[i]
+                    end
+                end
+            end
+
+            -- 1. Wave set / expression
+            if rule.waves ~= nil then
+                local waveSet = SkillScheduler.parseWaveSpec(rule.waves)
+                results[#results + 1] = (waveSet ~= nil and waveSet[wave] == true)
+            end
+
+            -- 2. minWave / maxWave / everyNWaves
+            if type(rule.minWave) == "number" then
+                results[#results + 1] = (wave >= rule.minWave)
+            end
+            if type(rule.maxWave) == "number" then
+                results[#results + 1] = (wave <= rule.maxWave)
+            end
+            if type(rule.everyNWaves) == "number" and rule.everyNWaves > 0 then
+                results[#results + 1] = (wave > 0 and (wave % rule.everyNWaves == 0))
+            end
+
+            -- 3. waveDelaySec
+            if type(rule.waveDelaySec) == "number" and rule.waveDelaySec > 0 then
+                local elapsed = snap.waveElapsed or 0
+                results[#results + 1] = (elapsed >= rule.waveDelaySec)
+            end
+
+            -- 4. Boss presence & bossNames
+            if rule.requireBoss == true then
+                results[#results + 1] = (#matchingBosses > 0)
+            elseif type(rule.bossNames) == "table" and #rule.bossNames > 0 then
+                results[#results + 1] = (#matchingBosses > 0)
+            end
+
+            -- 5. Boss HP percent range
+            if type(rule.bossHpPercentMin) == "number" or type(rule.bossHpPercentMax) == "number" then
+                local hpMin = rule.bossHpPercentMin or 0
+                local hpMax = rule.bossHpPercentMax or 100
+                local hpMatched = false
+                for i = 1, #matchingBosses do
+                    local b = matchingBosses[i]
+                    local pct = 0
+                    if type(b.maxHp) == "number" and b.maxHp > 0 then
+                        pct = ((b.hp or 0) / b.maxHp) * 100
+                    end
+                    if pct >= hpMin - 1e-6 and pct <= hpMax + 1e-6 then
+                        hpMatched = true
+                        break
+                    end
+                end
+                results[#results + 1] = hpMatched
+            end
+
+            -- 6. Boss shield check
+            if rule.requireBossShield == true then
+                local shieldMatched = false
+                for i = 1, #matchingBosses do
+                    if type(matchingBosses[i].shield) == "number" and matchingBosses[i].shield > 0 then
+                        shieldMatched = true
+                        break
+                    end
+                end
+                results[#results + 1] = shieldMatched
+            end
+
+            -- 7. Enemy / Boss in range check
+            local rangeCheckRadius = nil
+            if type(rule.rangeOverride) == "number" and rule.rangeOverride > 0 then
+                rangeCheckRadius = rule.rangeOverride
+            elseif abilityInfo and type(abilityInfo.range) == "number" and abilityInfo.range > 0 then
+                rangeCheckRadius = abilityInfo.range
+            end
+
+            if rule.requireEnemyInRange == true then
+                local effectiveRange = rangeCheckRadius or 999
+                local foundInRange = false
+                if rule.requireBoss == true or (type(rule.bossNames) == "table" and #rule.bossNames > 0) then
+                    for i = 1, #matchingBosses do
+                        if distance3D(tower.position, matchingBosses[i].position) <= effectiveRange + 1e-6 then
+                            foundInRange = true
+                            break
+                        end
+                    end
+                else
+                    if self._scanner and type(self._scanner.getEnemiesInRange) == "function" then
+                        local inRange = self._scanner:getEnemiesInRange(tower.position, effectiveRange)
+                        foundInRange = (#inRange > 0)
+                    else
+                        for i = 1, #livingEnemies do
+                            if distance3D(tower.position, livingEnemies[i].position) <= effectiveRange + 1e-6 then
+                                foundInRange = true
+                                break
+                            end
+                        end
+                    end
+                end
+                results[#results + 1] = foundInRange
+            end
+
+            -- 8. Minimum enemy count (in range if rangeOverride/requireEnemyInRange specified, else field-wide)
+            if type(rule.minEnemyCount) == "number" and rule.minEnemyCount > 0 then
+                local count = 0
+                if type(rule.rangeOverride) == "number" and rule.rangeOverride > 0 then
+                    for i = 1, #livingEnemies do
+                        if distance3D(tower.position, livingEnemies[i].position) <= rule.rangeOverride + 1e-6 then
+                            count = count + 1
+                        end
+                    end
+                elseif rule.requireEnemyInRange == true and rangeCheckRadius then
+                    for i = 1, #livingEnemies do
+                        if distance3D(tower.position, livingEnemies[i].position) <= rangeCheckRadius + 1e-6 then
+                            count = count + 1
+                        end
+                    end
+                else
+                    count = #livingEnemies
+                end
+                results[#results + 1] = (count >= rule.minEnemyCount)
+            end
+
+            -- 9. Emergency base HP percent
+            if type(rule.emergencyBaseHpPercent) == "number" then
+                local basePct = 100
+                if type(snap.maxBaseHp) == "number" and snap.maxBaseHp > 0 then
+                    basePct = ((snap.baseHp or 0) / snap.maxBaseHp) * 100
+                end
+                results[#results + 1] = (basePct <= rule.emergencyBaseHpPercent + 1e-6)
+            end
+
+            -- 10. Minimum path progress (anti-leak emergency)
+            if type(rule.minPathProgress) == "number" then
+                local maxProg = 0
+                for i = 1, #livingEnemies do
+                    local p = tonumber(livingEnemies[i].pathProgress) or 0
+                    if p > maxProg then
+                        maxProg = p
+                    end
+                end
+                results[#results + 1] = (maxProg >= rule.minPathProgress - 1e-6)
+            end
+
+            if #results == 0 then
+                return true, "no_conditions"
+            end
+
+            if rule.conditionLogic == "OR" then
+                for i = 1, #results do
+                    if results[i] == true then
+                        return true, "or_matched"
+                    end
+                end
+                return false, "or_none_matched"
+            end
+
+            for i = 1, #results do
+                if results[i] ~= true then
+                    return false, "and_failed"
+                end
+            end
+            return true, "and_matched"
+        end
+
+        --------------------------------------------------------------------------------
+        -- Non-Blocking Tick & Lifecycle
+        --------------------------------------------------------------------------------
+
+        function SkillScheduler:isEnabled()
+            if self._config then
+                return self._config:get("skillScheduler.enabled", false) == true
+            end
+            return true
+        end
+
+        --- Executes one non-blocking evaluation cycle across all enabled rules.
+        --- @param force boolean|nil Bypass config enabled flag when true
+        --- @return table { casts = {}, evaluated = number }
+        function SkillScheduler:tick(force)
+            local result = {
+                casts = {},
+                evaluated = 0,
+            }
+
+            if not force and not self:isEnabled() then
+                return result
+            end
+            if not self._scanner or not self._bridge then
+                return result
+            end
+
+            local snap = self._scanner:getSnapshot()
+            if not snap or snap.matchResult ~= "ongoing" then
+                return result
+            end
+
+            local myTowers = self._scanner:getMyTowers()
+            if #myTowers == 0 or #self._rules == 0 then
+                return result
+            end
+
+            -- Sort rules by priority descending (stable tie-break by original index)
+            local ordered = {}
+            for i = 1, #self._rules do
+                if self._rules[i].enabled then
+                    ordered[#ordered + 1] = { rule = self._rules[i], idx = i }
+                end
+            end
+            table.sort(ordered, function(a, b)
+                if a.rule.priority ~= b.rule.priority then
+                    return a.rule.priority > b.rule.priority
+                end
+                return a.idx < b.idx
+            end)
+
+            local now = self._clock()
+            local defaultChainDur = self._config and self._config:get("skillScheduler.defaultChainDurationSec", 8) or 8
+            local defaultChainBuf = self._config and self._config:get("skillScheduler.chainBufferSec", 0.3) or 0.3
+
+            for rIdx = 1, #ordered do
+                local rule = ordered[rIdx].rule
+                result.evaluated = result.evaluated + 1
+
+                local ruleCanContinue = true
+                if rule.oncePerWave and self._ruleFiredWave[rule.id] == (snap.wave or 0) then
+                    ruleCanContinue = false
+                end
+
+                if ruleCanContinue then
+                    for tIdx = 1, #myTowers do
+                        local tower = myTowers[tIdx]
+                        local eligible = true
+
+                        if tower.isStunned == true then
+                            eligible = false
+                        end
+                        if eligible and rule.towerId ~= nil and rule.towerId ~= "" and tower.id ~= rule.towerId then
+                            eligible = false
+                        end
+                        if eligible and type(rule.minTowerLevel) == "number" and (tower.level or 1) < rule.minTowerLevel then
+                            eligible = false
+                        end
+                        if eligible and not towerMatchesUnitName(self._constants, tower, rule.unitName) then
+                            eligible = false
+                        end
+
+                        local abInfo = nil
+                        local cdKey = nil
+                        local chainGroup = nil
+                        local useChainStagger = false
+
+                        if eligible then
+                            abInfo = resolveAbilityInfo(self._constants, tower, rule.ability)
+                            if not abInfo.instReady then
+                                eligible = false
+                            end
+                        end
+
+                        if eligible then
+                            cdKey = tostring(tower.id) .. ":" .. abInfo.key
+                            local readyAt = self._cooldowns[cdKey]
+                            if readyAt and now < readyAt then
+                                eligible = false
+                            end
+                        end
+
+                        if eligible then
+                            chainGroup = rule.chainGroup or tower.chainGroup or (abInfo.catalogUnit and abInfo.catalogUnit.chainGroup)
+                            useChainStagger = (chainGroup ~= nil and chainGroup ~= "" and rule.chainStagger ~= false)
+                            if useChainStagger then
+                                local lock = self._chainLocks[chainGroup]
+                                if lock and now < lock.untilTime then
+                                    eligible = false
+                                end
+                            end
+                        end
+
+                        if eligible then
+                            local condOk = self:_evaluateConditions(rule, snap, tower, abInfo)
+                            if condOk then
+                                local okCast, castData = self._bridge:useAbility(
+                                    tower,
+                                    abInfo.arg,
+                                    rule.extraTarget,
+                                    { bypassThrottle = rule.bypassThrottle == true }
+                                )
+                                if okCast then
+                                    local cdSec = tonumber(rule.cooldownSec) or abInfo.cooldown or 0
+                                    if cdSec > 0 then
+                                        self._cooldowns[cdKey] = now + cdSec
+                                    end
+
+                                    if useChainStagger then
+                                        local dur = tonumber(rule.chainDurationSec) or abInfo.duration or defaultChainDur
+                                        local buf = tonumber(rule.chainBufferSec)
+                                        if buf == nil then
+                                            buf = defaultChainBuf
+                                        end
+                                        local lockDur = dur - buf
+                                        if lockDur < 0 then
+                                            lockDur = 0
+                                        end
+                                        self._chainLocks[chainGroup] = {
+                                            untilTime = now + lockDur,
+                                            ownerTowerId = tower.id,
+                                            ruleId = rule.id,
+                                            startedAt = now,
+                                        }
+                                    end
+
+                                    if rule.oncePerWave then
+                                        self._ruleFiredWave[rule.id] = snap.wave or 0
+                                    end
+
+                                    local evt = {
+                                        ruleId = rule.id,
+                                        ruleName = rule.name or rule.id,
+                                        towerId = tower.id,
+                                        towerName = tower.name,
+                                        ability = abInfo.name,
+                                        slot = abInfo.slot,
+                                        chainGroup = chainGroup,
+                                        wave = snap.wave or 0,
+                                        timestamp = now,
+                                        channel = type(castData) == "table" and castData.channel or nil,
+                                    }
+                                    result.casts[#result.casts + 1] = evt
+
+                                    if self._eventBus then
+                                        self._eventBus:emit("scheduler:skill_cast", evt)
+                                    end
+                                    if self._logger then
+                                        self._logger:info(
+                                            "SkillScheduler",
+                                            "Cast %s on %s (%s) [rule=%s, wave=%d]",
+                                            tostring(abInfo.name),
+                                            tostring(tower.name),
+                                            tostring(tower.id),
+                                            tostring(rule.id),
+                                            snap.wave or 0
+                                        )
+                                    end
+
+                                    if rule.oncePerWave or rule.maxCastsPerTick == 1 then
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+
+            return result
+        end
+
+        --- Starts event-driven listeners and periodic managed tick loop.
+        function SkillScheduler:start()
+            if self._running then
+                return
+            end
+            self._running = true
+
+            if self._eventBus then
+                local unsubWave = self._eventBus:on("game:wave_changed", function()
+                    if self._running and self:isEnabled() then
+                        self:tick()
+                    end
+                end)
+                local unsubBoss = self._eventBus:on("game:boss_spawned", function()
+                    if self._running and self:isEnabled() then
+                        self:tick()
+                    end
+                end)
+                local unsubCfg = self._eventBus:on("config:changed", function(evt)
+                    if evt and evt.path == "skillScheduler.rules" and not self._syncingConfig then
+                        self:syncFromConfig()
+                    end
+                end)
+                self._unsubs[#self._unsubs + 1] = unsubWave
+                self._unsubs[#self._unsubs + 1] = unsubBoss
+                self._unsubs[#self._unsubs + 1] = unsubCfg
+
+                local interval = self._config and self._config:get("skillScheduler.tickInterval", 0.25) or 0.25
+                self._loopHandle = self._eventBus:startLoop(interval, function()
+                    if self._running and self:isEnabled() then
+                        self:tick()
+                    end
+                end, "skill_scheduler_loop")
+            end
+        end
+
+        --- Stops listeners and periodic tick loop.
+        function SkillScheduler:stop()
+            self._running = false
+            for i = 1, #self._unsubs do
+                if type(self._unsubs[i]) == "function" then
+                    pcall(self._unsubs[i])
+                end
+            end
+            self._unsubs = {}
+            if self._loopHandle and type(self._loopHandle.stop) == "function" then
+                pcall(function()
+                    self._loopHandle:stop()
+                end)
+            end
+            self._loopHandle = nil
+        end
+
+        function SkillScheduler:destroy()
+            self:stop()
+        end
+
+        return SkillScheduler
+    end
+
+    -- Module: modules/unit_controller
+    __MODULES["modules/unit_controller"] = function(Import)
+        --- Controllable unit auto-combat AI: lifecycle piloting, smart targeting,
+        --- leash positioning, narrow-cone aim gating, priority combos & seamless yield.
+        --- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+        local Constants = Import("game/constants")
+
+        local UnitController = {}
+        UnitController.__index = UnitController
+
+        --------------------------------------------------------------------------------
+        -- Vector & Geometry Helpers
+        --------------------------------------------------------------------------------
+
+        local function vec3(v)
+            if type(v) == "table" or type(v) == "userdata" then
+                local ok, x, y, z = pcall(function()
+                    return v.x or v.X or 0, v.y or v.Y or 0, v.z or v.Z or 0
+                end)
+                if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+                    return { x = x, y = y, z = z }
+                end
+            end
+            return { x = 0, y = 0, z = 0 }
+        end
+
+        local function subVec(a, b)
+            return { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z }
+        end
+
+        local function vecLen(v)
+            return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+        end
+
+        local function normalizeVec(v)
+            local len = vecLen(v)
+            if len <= 1e-9 then
+                return { x = 0, y = 0, z = 0 }, 0
+            end
+            return { x = v.x / len, y = v.y / len, z = v.z / len }, len
+        end
+
+        local function distance3D(a, b)
+            local va = vec3(a)
+            local vb = vec3(b)
+            return vecLen(subVec(va, vb))
+        end
+
+        local function angleBetweenDeg(u, v)
+            local nu, lu = normalizeVec(vec3(u))
+            local nv, lv = normalizeVec(vec3(v))
+            if lu <= 1e-9 or lv <= 1e-9 then
+                return 0
+            end
+            local dot = nu.x * nv.x + nu.y * nv.y + nu.z * nv.z
+            if dot > 1 then
+                dot = 1
+            elseif dot < -1 then
+                dot = -1
+            end
+            return math.deg(math.acos(dot))
+        end
+
+        local function readInstanceFacing(inst)
+            if inst == nil then
+                return nil
+            end
+            local okAttr, attr = pcall(function()
+                if type(inst.GetAttribute) == "function" then
+                    return inst:GetAttribute("Facing") or inst:GetAttribute("LookVector")
+                end
+                return nil
+            end)
+            if okAttr and attr ~= nil then
+                local nv, len = normalizeVec(vec3(attr))
+                if len > 1e-6 then
+                    return nv
+                end
+            end
+            local okCf, look = pcall(function()
+                if inst.CFrame and inst.CFrame.LookVector then
+                    return inst.CFrame.LookVector
+                end
+                if inst.PrimaryPart and inst.PrimaryPart.CFrame and inst.PrimaryPart.CFrame.LookVector then
+                    return inst.PrimaryPart.CFrame.LookVector
+                end
+                return nil
+            end)
+            if okCf and look ~= nil then
+                local nv, len = normalizeVec(vec3(look))
+                if len > 1e-6 then
+                    return nv
+                end
+            end
+            return nil
+        end
+
+        local function getLivingEnemies(snap)
+            local out = {}
+            if not snap or type(snap.enemies) ~= "table" then
+                return out
+            end
+            for i = 1, #snap.enemies do
+                local e = snap.enemies[i]
+                if e and (e.hp == nil or e.hp > 0) then
+                    out[#out + 1] = e
+                end
+            end
+            return out
+        end
+
+        local function getLivingBosses(snap)
+            local out = {}
+            if not snap then
+                return out
+            end
+            if type(snap.activeBosses) == "table" and #snap.activeBosses > 0 then
+                for i = 1, #snap.activeBosses do
+                    local b = snap.activeBosses[i]
+                    if b and (b.hp == nil or b.hp > 0) then
+                        out[#out + 1] = b
+                    end
+                end
+                return out
+            end
+            if type(snap.enemies) == "table" then
+                for i = 1, #snap.enemies do
+                    local e = snap.enemies[i]
+                    if e and e.isBoss and (e.hp == nil or e.hp > 0) then
+                        out[#out + 1] = e
+                    end
+                end
+            end
+            return out
+        end
+
+        local function buildSkillList(constants, tower)
+            local catalogUnit = constants and constants.matchUnit and constants.matchUnit(tower.name) or nil
+            local byLower = {}
+            local list = {}
+
+            if catalogUnit and type(catalogUnit.skills) == "table" then
+                for skillName, meta in pairs(catalogUnit.skills) do
+                    local entry = {
+                        name = skillName,
+                        slot = meta.slot or 1,
+                        range = meta.range or 999,
+                        cooldown = meta.cooldown or 0,
+                        coneAngleDeg = meta.coneAngleDeg or 360,
+                        priority = meta.priority or (meta.cooldown or 0),
+                        isUltimate = meta.isUltimate == true,
+                        ready = true,
+                        remaining = 0,
+                    }
+                    byLower[string.lower(skillName)] = entry
+                    list[#list + 1] = entry
+                end
+            end
+
+            if type(tower.abilities) == "table" then
+                for i = 1, #tower.abilities do
+                    local ab = tower.abilities[i]
+                    local lower = string.lower(tostring(ab.name or ("skill_" .. tostring(i))))
+                    local existing = byLower[lower]
+                    if existing then
+                        if type(ab.slot) == "number" then
+                            existing.slot = ab.slot
+                        end
+                        if type(ab.range) == "number" and ab.range > 0 then
+                            existing.range = ab.range
+                        end
+                        if type(ab.cooldown) == "number" and ab.cooldown > 0 then
+                            existing.cooldown = ab.cooldown
+                        end
+                        if type(ab.coneAngleDeg) == "number" and ab.coneAngleDeg > 0 then
+                            existing.coneAngleDeg = ab.coneAngleDeg
+                        end
+                        if type(ab.priority) == "number" then
+                            existing.priority = ab.priority
+                        end
+                        if ab.isUltimate ~= nil then
+                            existing.isUltimate = (ab.isUltimate == true)
+                        end
+                        existing.ready = (ab.ready ~= false)
+                        existing.remaining = tonumber(ab.remaining) or 0
+                    else
+                        local entry = {
+                            name = tostring(ab.name or ("Skill" .. tostring(i))),
+                            slot = tonumber(ab.slot) or i,
+                            range = (type(ab.range) == "number" and ab.range > 0) and ab.range or 999,
+                            cooldown = tonumber(ab.cooldown) or 0,
+                            coneAngleDeg = (type(ab.coneAngleDeg) == "number" and ab.coneAngleDeg > 0) and ab.coneAngleDeg or 360,
+                            priority = tonumber(ab.priority) or tonumber(ab.cooldown) or 0,
+                            isUltimate = ab.isUltimate == true,
+                            ready = (ab.ready ~= false),
+                            remaining = tonumber(ab.remaining) or 0,
+                        }
+                        byLower[lower] = entry
+                        list[#list + 1] = entry
+                    end
+                end
+            end
+
+            table.sort(list, function(a, b)
+                if a.priority ~= b.priority then
+                    return a.priority > b.priority
+                end
+                if a.cooldown ~= b.cooldown then
+                    return a.cooldown > b.cooldown
+                end
+                return (a.slot or 99) < (b.slot or 99)
+            end)
+
+            return list
+        end
+
+        --------------------------------------------------------------------------------
+        -- Constructor & Configuration Helpers
+        --------------------------------------------------------------------------------
+
+        --- Creates a new UnitController instance.
+        --- @param deps table|nil { env, logger, eventBus, config, constants, scanner, bridge, clock }
+        --- @return table
+        function UnitController.new(deps)
+            deps = deps or {}
+            local self = setmetatable({
+                _env = deps.env,
+                _logger = deps.logger,
+                _eventBus = deps.eventBus,
+                _config = deps.config,
+                _constants = deps.constants or Constants,
+                _scanner = deps.scanner,
+                _bridge = deps.bridge,
+                _clock = deps.clock or os.clock,
+                _isAutoPiloting = false,
+                _pilotedTowerId = nil,
+                _anchors = {},
+                _facing = {},
+                _lockedTargetId = nil,
+                _skillCooldowns = {},
+                _isSuspended = false,
+                _suspendedUntil = 0,
+                _wasAutoPilotingBeforeSuspend = false,
+                _suspendedTowerId = nil,
+                _running = false,
+                _loopHandle = nil,
+            }, UnitController)
+            return self
+        end
+
+        function UnitController:_cfg(key, defaultVal)
+            if self._config then
+                return self._config:get("unitControl." .. key, defaultVal)
+            end
+            return defaultVal
+        end
+
+        function UnitController:isEnabled()
+            return self:_cfg("enabled", false) == true
+        end
+
+        function UnitController:isAutoPiloting()
+            return self._isAutoPiloting == true
+        end
+
+        function UnitController:isSuspended()
+            if not self._isSuspended then
+                return false
+            end
+            if self._suspendedUntil > 0 and self._clock() >= self._suspendedUntil then
+                return false
+            end
+            return true
+        end
+
+        function UnitController:getAnchor(towerId)
+            local a = self._anchors[towerId]
+            if not a then
+                return nil
+            end
+            return { x = a.x, y = a.y, z = a.z }
+        end
+
+        function UnitController:setAnchor(towerId, pos)
+            local v = vec3(pos)
+            self._anchors[towerId] = { x = v.x, y = v.y, z = v.z }
+        end
+
+        function UnitController:getFacing(towerId)
+            local f = self._facing[towerId]
+            if not f then
+                return nil
+            end
+            return { x = f.x, y = f.y, z = f.z }
+        end
+
+        function UnitController:setFacing(towerId, dirVec)
+            local nv, len = normalizeVec(vec3(dirVec))
+            if len > 1e-6 then
+                self._facing[towerId] = nv
+            end
+        end
+
+        function UnitController:getLockedTargetId()
+            return self._lockedTargetId
+        end
+
+        function UnitController:clearLockedTarget()
+            self._lockedTargetId = nil
+        end
+
+        function UnitController:_ensureAnchorAndFacing(tower)
+            if not tower or not tower.id then
+                return
+            end
+            if not self._anchors[tower.id] then
+                local p = vec3(tower.position)
+                self._anchors[tower.id] = { x = p.x, y = p.y, z = p.z }
+            end
+            if not self._facing[tower.id] then
+                local instFace = readInstanceFacing(tower.instance)
+                self._facing[tower.id] = instFace or { x = 0, y = 0, z = -1 }
+            end
+        end
+
+        function UnitController:_selectControllableTower(preferredId)
+            if not self._scanner then
+                return nil
+            end
+            local candidates = self._scanner:getControllableTowers()
+            if #candidates == 0 then
+                return nil
+            end
+            if preferredId and preferredId ~= "" then
+                for i = 1, #candidates do
+                    if candidates[i].id == preferredId then
+                        return candidates[i]
+                    end
+                end
+            end
+            local prefName = self:_cfg("preferredUnit", "")
+            if type(prefName) == "string" and prefName ~= "" then
+                local lowerPref = string.lower(prefName)
+                for i = 1, #candidates do
+                    local lowerName = string.lower(tostring(candidates[i].name or ""))
+                    if lowerName == lowerPref or lowerName:find(lowerPref, 1, true) then
+                        return candidates[i]
+                    end
+                end
+            end
+            return candidates[1]
+        end
+
+        --------------------------------------------------------------------------------
+        -- Seamless Yield / Suspend API (Macro & Manual Operation Cooperation)
+        --------------------------------------------------------------------------------
+
+        --- Safely suspends unit control (exiting pilot state if active) for durationSec.
+        --- Pass durationSec = 0 or nil to suspend until resumeControl() is called.
+        --- @param durationSec number|nil
+        --- @return boolean
+        function UnitController:suspendControl(durationSec)
+            local now = self._clock()
+            local dur = tonumber(durationSec) or 0
+            self._isSuspended = true
+            self._suspendedUntil = (dur > 0) and (now + dur) or 0
+
+            local controlled = self._scanner and self._scanner:getControlledTower() or nil
+            local activeId = (controlled and controlled.id) or self._pilotedTowerId
+
+            if self._isAutoPiloting or controlled ~= nil then
+                self._wasAutoPilotingBeforeSuspend = self._isAutoPiloting or (controlled ~= nil)
+                self._suspendedTowerId = activeId
+                if self._bridge then
+                    self._bridge:exitUnitControl(controlled or activeId, { bypassThrottle = true })
+                end
+                self._isAutoPiloting = false
+                self._pilotedTowerId = nil
+                if self._eventBus then
+                    self._eventBus:emit("controller:pilot_changed", {
+                        action = "suspended",
+                        towerId = activeId,
+                        durationSec = dur,
+                        timestamp = now,
+                    })
+                end
+            end
+
+            return true
+        end
+
+        --- Resumes control after suspension if battlefield conditions warrant re-entry.
+        --- @return boolean resumedIntoControl
+        function UnitController:resumeControl()
+            local shouldRestore = self._wasAutoPilotingBeforeSuspend
+            local prevTowerId = self._suspendedTowerId
+
+            self._isSuspended = false
+            self._suspendedUntil = 0
+            self._wasAutoPilotingBeforeSuspend = false
+            self._suspendedTowerId = nil
+
+            if not shouldRestore or not self._scanner or not self._bridge then
+                return false
+            end
+
+            local snap = self._scanner:getSnapshot()
+            if not snap or snap.matchResult ~= "ongoing" then
+                return false
+            end
+
+            local pilotMode = self:_cfg("pilotMode", "boss_only")
+            local livingEnemies = getLivingEnemies(snap)
+            local livingBosses = getLivingBosses(snap)
+
+            local wantEnter = false
+            if pilotMode == "boss_only" then
+                wantEnter = (#livingBosses > 0)
+            elseif pilotMode == "auto" then
+                wantEnter = (#livingEnemies > 0) or (self:_cfg("exitWhenNoEnemies", false) ~= true)
+            end
+
+            if not wantEnter then
+                return false
+            end
+
+            local tower = self:_selectControllableTower(prevTowerId)
+            if not tower then
+                return false
+            end
+
+            local ok = self._bridge:enterUnitControl(tower, { bypassThrottle = true })
+            if ok then
+                self._isAutoPiloting = true
+                self._pilotedTowerId = tower.id
+                self:_ensureAnchorAndFacing(tower)
+                if self._eventBus then
+                    self._eventBus:emit("controller:pilot_changed", {
+                        action = "resumed",
+                        towerId = tower.id,
+                        towerName = tower.name,
+                        timestamp = self._clock(),
+                    })
+                end
+                return true
+            end
+            return false
+        end
+
+        --- Executes fn() with unit control safely exited, then smoothly restores control.
+        --- @param fn function
+        --- @return boolean, any, any, any
+        function UnitController:withControlSuspended(fn)
+            if type(fn) ~= "function" then
+                return false, "fn must be a function"
+            end
+            self:suspendControl(0)
+            local ok, r1, r2, r3 = pcall(fn)
+            self:resumeControl()
+            return ok, r1, r2, r3
+        end
+
+        --------------------------------------------------------------------------------
+        -- Multi-Strategy Target Acquisition & Stickiness
+        --------------------------------------------------------------------------------
+
+        local function enemyEffectiveHp(e)
+            return (tonumber(e.hp) or 0) + (tonumber(e.shield) or 0)
+        end
+
+        local function isBetterTarget(mode, a, b, towerPos, clusterInfo)
+            if mode == "boss_first" then
+                if (a.isBoss == true) ~= (b.isBoss == true) then
+                    return a.isBoss == true
+                end
+                if (a.isFlying == true) ~= (b.isFlying == true) then
+                    return a.isFlying == true
+                end
+                if (a.pathProgress or 0) ~= (b.pathProgress or 0) then
+                    return (a.pathProgress or 0) > (b.pathProgress or 0)
+                end
+                return enemyEffectiveHp(a) > enemyEffectiveHp(b)
+            elseif mode == "flying_first" then
+                if (a.isFlying == true) ~= (b.isFlying == true) then
+                    return a.isFlying == true
+                end
+                if (a.isBoss == true) ~= (b.isBoss == true) then
+                    return a.isBoss == true
+                end
+                return (a.pathProgress or 0) > (b.pathProgress or 0)
+            elseif mode == "strongest" then
+                local ha = enemyEffectiveHp(a)
+                local hb = enemyEffectiveHp(b)
+                if ha ~= hb then
+                    return ha > hb
+                end
+                if (a.isBoss == true) ~= (b.isBoss == true) then
+                    return a.isBoss == true
+                end
+                return (a.pathProgress or 0) > (b.pathProgress or 0)
+            elseif mode == "closest_to_base" or mode == "first" then
+                local pa = tonumber(a.pathProgress) or 0
+                local pb = tonumber(b.pathProgress) or 0
+                if pa ~= pb then
+                    return pa > pb
+                end
+                local da = tonumber(a.distanceToBase) or math.huge
+                local db = tonumber(b.distanceToBase) or math.huge
+                if da ~= db then
+                    return da < db
+                end
+                return enemyEffectiveHp(a) > enemyEffectiveHp(b)
+            elseif mode == "nearest" or mode == "closest" then
+                local da = distance3D(towerPos, a.position)
+                local db = distance3D(towerPos, b.position)
+                if da ~= db then
+                    return da < db
+                end
+                return (a.pathProgress or 0) > (b.pathProgress or 0)
+            elseif mode == "cluster_aoe" then
+                local ca = clusterInfo[a.id] or { count = 1, totalHp = 0 }
+                local cb = clusterInfo[b.id] or { count = 1, totalHp = 0 }
+                if ca.count ~= cb.count then
+                    return ca.count > cb.count
+                end
+                if (a.isBoss == true) ~= (b.isBoss == true) then
+                    return a.isBoss == true
+                end
+                if ca.totalHp ~= cb.totalHp then
+                    return ca.totalHp > cb.totalHp
+                end
+                return (a.pathProgress or 0) > (b.pathProgress or 0)
+            end
+
+            -- Fallback: boss_first
+            if (a.isBoss == true) ~= (b.isBoss == true) then
+                return a.isBoss == true
+            end
+            return (a.pathProgress or 0) > (b.pathProgress or 0)
+        end
+
+        --- Selects the best target for a controllable tower according to targetMode and stickiness.
+        --- @param tower table
+        --- @param snap table
+        --- @param modeOverride string|nil
+        --- @return table|nil target, table|nil meta
+        function UnitController:acquireTarget(tower, snap, modeOverride)
+            local living = getLivingEnemies(snap)
+            if #living == 0 then
+                self._lockedTargetId = nil
+                return nil, nil
+            end
+
+            local mode = modeOverride or self:_cfg("targetMode", nil) or self:_cfg("targetPriority", "boss_first")
+            mode = string.lower(tostring(mode))
+            local maxDist = tonumber(self:_cfg("maxDistance", 120)) or 120
+            local aoeRadius = tonumber(self:_cfg("aoeRadius", 120)) or 120
+            local sticky = self:_cfg("stickinessEnabled", true) == true
+
+            local towerPos = vec3(tower.position)
+
+            -- Compute cluster counts when mode is cluster_aoe
+            local clusterInfo = {}
+            if mode == "cluster_aoe" then
+                for i = 1, #living do
+                    local center = living[i]
+                    local count = 0
+                    local totalHp = 0
+                    for j = 1, #living do
+                        if distance3D(center.position, living[j].position) <= aoeRadius + 1e-6 then
+                            count = count + 1
+                            totalHp = totalHp + enemyEffectiveHp(living[j])
+                        end
+                    end
+                    clusterInfo[center.id] = { count = count, totalHp = totalHp }
+                end
+            end
+
+            -- Check sticky target first
+            if sticky and self._lockedTargetId ~= nil then
+                local current = nil
+                local hasHigherPriorityBoss = false
+                for i = 1, #living do
+                    local e = living[i]
+                    if e.id == self._lockedTargetId then
+                        current = e
+                    end
+                    if e.isBoss then
+                        hasHigherPriorityBoss = true
+                    end
+                end
+                if current then
+                    local curDist = distance3D(towerPos, current.position)
+                    local withinRange = (maxDist <= 0) or (curDist <= maxDist * 1.25) or (current.isBoss == true)
+                    local bossOverride = (not current.isBoss) and hasHigherPriorityBoss and (mode == "boss_first")
+                    if withinRange and not bossOverride then
+                        return current, {
+                            mode = mode,
+                            sticky = true,
+                            distance = curDist,
+                            clusterCount = clusterInfo[current.id] and clusterInfo[current.id].count or nil,
+                        }
+                    end
+                end
+            end
+
+            -- Select best target from living enemies
+            local best = living[1]
+            for i = 2, #living do
+                if isBetterTarget(mode, living[i], best, towerPos, clusterInfo) then
+                    best = living[i]
+                end
+            end
+
+            local dist = distance3D(towerPos, best.position)
+            if best.id ~= self._lockedTargetId then
+                self._lockedTargetId = best.id
+                if self._eventBus then
+                    self._eventBus:emit("controller:target_locked", {
+                        towerId = tower.id,
+                        towerName = tower.name,
+                        targetId = best.id,
+                        targetName = best.name,
+                        mode = mode,
+                        isBoss = best.isBoss == true,
+                        isFlying = best.isFlying == true,
+                        distance = dist,
+                        clusterCount = clusterInfo[best.id] and clusterInfo[best.id].count or nil,
+                    })
+                end
+            end
+
+            return best, {
+                mode = mode,
+                sticky = false,
+                distance = dist,
+                clusterCount = clusterInfo[best.id] and clusterInfo[best.id].count or nil,
+            }
+        end
+
+        --------------------------------------------------------------------------------
+        -- Leash Positioning & Movement Vector Computation
+        --------------------------------------------------------------------------------
+
+        --- Computes the desired movement direction vector according to movementMode and leashRadius.
+        --- @param tower table
+        --- @param target table
+        --- @param desiredRange number|nil
+        --- @param modeOverride string|nil
+        --- @return table { x, y, z }
+        function UnitController:computeMoveDirection(tower, target, desiredRange, modeOverride)
+            local mode = string.lower(tostring(modeOverride or self:_cfg("movementMode", "stationary")))
+            if mode == "stationary" or not target then
+                return { x = 0, y = 0, z = 0 }
+            end
+
+            self:_ensureAnchorAndFacing(tower)
+            local pos = vec3(tower.position)
+            local tPos = vec3(target.position)
+            local anchor = self._anchors[tower.id] or pos
+            local leashRadius = tonumber(self:_cfg("leashRadius", 80)) or 80
+            local keepMinDist = tonumber(self:_cfg("keepMinDistance", 35)) or 35
+
+            local toAnchor = subVec(anchor, pos)
+            local distFromAnchor = vecLen({ x = toAnchor.x, y = 0, z = toAnchor.z })
+
+            local toTarget = subVec(tPos, pos)
+            local flatToTarget = { x = toTarget.x, y = 0, z = toTarget.z }
+            local distToTarget = vecLen(flatToTarget)
+
+            if mode == "leash_chase" then
+                if leashRadius > 0 and distFromAnchor > leashRadius + 1e-4 then
+                    local backDir = normalizeVec({ x = toAnchor.x, y = 0, z = toAnchor.z })
+                    return backDir
+                end
+                local engageRange = desiredRange or 35
+                if distToTarget > engageRange then
+                    local dir = normalizeVec(flatToTarget)
+                    -- Check if stepping in dir would exceed leashRadius
+                    if leashRadius > 0 then
+                        local nextPos = { x = pos.x + dir.x, y = pos.y, z = pos.z + dir.z }
+                        local nextFromAnchor = vecLen({ x = nextPos.x - anchor.x, y = 0, z = nextPos.z - anchor.z })
+                        if nextFromAnchor > leashRadius + 1e-4 then
+                            return { x = 0, y = 0, z = 0 }
+                        end
+                    end
+                    return dir
+                end
+                return { x = 0, y = 0, z = 0 }
+            elseif mode == "kite" then
+                if distToTarget < keepMinDist and distToTarget > 1e-6 then
+                    local awayDir = normalizeVec({ x = -flatToTarget.x, y = 0, z = -flatToTarget.z })
+                    if leashRadius > 0 then
+                        local nextPos = { x = pos.x + awayDir.x, y = pos.y, z = pos.z + awayDir.z }
+                        local nextFromAnchor = vecLen({ x = nextPos.x - anchor.x, y = 0, z = nextPos.z - anchor.z })
+                        if nextFromAnchor > leashRadius + 1e-4 then
+                            return { x = 0, y = 0, z = 0 }
+                        end
+                    end
+                    return awayDir
+                end
+                return { x = 0, y = 0, z = 0 }
+            end
+
+            return { x = 0, y = 0, z = 0 }
+        end
+
+        --------------------------------------------------------------------------------
+        -- Non-Blocking Tick, Pilot Lifecycle & Cone-Gated Combo Rotation
+        --------------------------------------------------------------------------------
+
+        --- Runs one non-blocking AI control cycle.
+        --- @param force boolean|nil Bypass config enabled flag when true
+        --- @return table actionSummary
+        function UnitController:tick(force)
+            if not force and not self:isEnabled() then
+                return { action = "disabled" }
+            end
+            if not self._scanner or not self._bridge then
+                return { action = "missing_deps" }
+            end
+
+            local now = self._clock()
+            if self._isSuspended then
+                if self._suspendedUntil > 0 and now >= self._suspendedUntil then
+                    self:resumeControl()
+                else
+                    return { action = "suspended" }
+                end
+            end
+
+            local snap = self._scanner:getSnapshot()
+            if not snap then
+                return { action = "no_snapshot" }
+            end
+
+            local pilotMode = string.lower(tostring(self:_cfg("pilotMode", "boss_only")))
+            local livingEnemies = getLivingEnemies(snap)
+            local livingBosses = getLivingBosses(snap)
+            local controlled = self._scanner:getControlledTower()
+
+            -- Step 1: Pilot entry/exit lifecycle management
+            if snap.matchResult ~= "ongoing" then
+                if self._isAutoPiloting or (controlled and controlled.id == self._pilotedTowerId) then
+                    self._bridge:exitUnitControl(controlled or self._pilotedTowerId, { bypassThrottle = true })
+                    local exitedId = (controlled and controlled.id) or self._pilotedTowerId
+                    self._isAutoPiloting = false
+                    self._pilotedTowerId = nil
+                    self._lockedTargetId = nil
+                    if self._eventBus then
+                        self._eventBus:emit("controller:pilot_changed", {
+                            action = "exited",
+                            reason = "match_ended",
+                            towerId = exitedId,
+                            timestamp = now,
+                        })
+                    end
+                    return { action = "exited", reason = "match_ended", towerId = exitedId }
+                end
+                return { action = "idle_match_ended" }
+            end
+
+            if pilotMode == "boss_only" then
+                if #livingBosses > 0 then
+                    if not controlled then
+                        local tower = self:_selectControllableTower(self._pilotedTowerId)
+                        if not tower then
+                            return { action = "no_controllable_tower" }
+                        end
+                        local okEnter = self._bridge:enterUnitControl(tower)
+                        if not okEnter then
+                            return { action = "enter_failed", towerId = tower.id }
+                        end
+                        self._isAutoPiloting = true
+                        self._pilotedTowerId = tower.id
+                        self:_ensureAnchorAndFacing(tower)
+                        controlled = tower
+                        if self._eventBus then
+                            self._eventBus:emit("controller:pilot_changed", {
+                                action = "entered",
+                                reason = "boss_present",
+                                towerId = tower.id,
+                                towerName = tower.name,
+                                timestamp = now,
+                            })
+                        end
+                    end
+                else
+                    if self._isAutoPiloting then
+                        local exitTarget = controlled or self._pilotedTowerId
+                        local exitedId = (controlled and controlled.id) or self._pilotedTowerId
+                        self._bridge:exitUnitControl(exitTarget)
+                        self._isAutoPiloting = false
+                        self._pilotedTowerId = nil
+                        self._lockedTargetId = nil
+                        if self._eventBus then
+                            self._eventBus:emit("controller:pilot_changed", {
+                                action = "exited",
+                                reason = "bosses_cleared",
+                                towerId = exitedId,
+                                timestamp = now,
+                            })
+                        end
+                        return { action = "exited", reason = "bosses_cleared", towerId = exitedId }
+                    end
+                    return { action = "waiting_for_boss" }
+                end
+            elseif pilotMode == "auto" then
+                if #livingEnemies > 0 then
+                    if not controlled then
+                        local tower = self:_selectControllableTower(self._pilotedTowerId)
+                        if not tower then
+                            return { action = "no_controllable_tower" }
+                        end
+                        local okEnter = self._bridge:enterUnitControl(tower)
+                        if not okEnter then
+                            return { action = "enter_failed", towerId = tower.id }
+                        end
+                        self._isAutoPiloting = true
+                        self._pilotedTowerId = tower.id
+                        self:_ensureAnchorAndFacing(tower)
+                        controlled = tower
+                        if self._eventBus then
+                            self._eventBus:emit("controller:pilot_changed", {
+                                action = "entered",
+                                reason = "auto_combat",
+                                towerId = tower.id,
+                                towerName = tower.name,
+                                timestamp = now,
+                            })
+                        end
+                    end
+                elseif self:_cfg("exitWhenNoEnemies", false) == true and self._isAutoPiloting then
+                    local exitTarget = controlled or self._pilotedTowerId
+                    local exitedId = (controlled and controlled.id) or self._pilotedTowerId
+                    self._bridge:exitUnitControl(exitTarget)
+                    self._isAutoPiloting = false
+                    self._pilotedTowerId = nil
+                    self._lockedTargetId = nil
+                    if self._eventBus then
+                        self._eventBus:emit("controller:pilot_changed", {
+                            action = "exited",
+                            reason = "no_enemies",
+                            towerId = exitedId,
+                            timestamp = now,
+                        })
+                    end
+                    return { action = "exited", reason = "no_enemies", towerId = exitedId }
+                end
+            elseif pilotMode == "manual_assist" then
+                if not controlled then
+                    return { action = "manual_idle" }
+                end
+            end
+
+            if not controlled then
+                return { action = "not_controlled" }
+            end
+
+            -- Step 2: Stun pause guard
+            if controlled.isStunned == true then
+                return { action = "stunned_pause", towerId = controlled.id }
+            end
+
+            self:_ensureAnchorAndFacing(controlled)
+
+            -- Step 3: Target acquisition
+            local target = self:acquireTarget(controlled, snap)
+            if not target then
+                return { action = "no_target", towerId = controlled.id }
+            end
+
+            local towerPos = vec3(controlled.position)
+            local targetPos = vec3(target.position)
+            local aimDir, dist = normalizeVec(subVec(targetPos, towerPos))
+            if dist <= 1e-6 then
+                aimDir = self._facing[controlled.id] or { x = 0, y = 0, z = -1 }
+            end
+
+            local currentFacing = self._facing[controlled.id] or { x = 0, y = 0, z = -1 }
+            local angleDeg = angleBetweenDeg(currentFacing, aimDir)
+
+            -- Step 4: Skill priority selection with saveUltForBoss & narrow-cone gate
+            local skills = buildSkillList(self._constants, controlled)
+            local saveUlt = self:_cfg("saveUltForBoss", true) == true
+            local ultThreshold = tonumber(self:_cfg("ultCooldownThreshold", 60)) or 60
+            local hasBossTargetOrActive = (target.isBoss == true) or (#livingBosses > 0)
+
+            local chosenSkill = nil
+            local blockedByConeSkill = nil
+            local minReadyRange = nil
+
+            for i = 1, #skills do
+                local sk = skills[i]
+                local cdKey = tostring(controlled.id) .. ":" .. string.lower(sk.name)
+                local localReadyAt = self._skillCooldowns[cdKey] or 0
+                local isReady = (sk.ready ~= false) and ((sk.remaining or 0) <= 0) and (now >= localReadyAt)
+
+                if isReady then
+                    local isUlt = (sk.isUltimate == true) or ((sk.cooldown or 0) >= ultThreshold)
+                    local skipForBossSave = saveUlt and isUlt and (not hasBossTargetOrActive)
+
+                    if not skipForBossSave then
+                        if minReadyRange == nil or (sk.range and sk.range < minReadyRange) then
+                            minReadyRange = sk.range
+                        end
+
+                        local inRange = (dist <= (sk.range or math.huge) + 1e-6)
+                        if inRange then
+                            local cone = sk.coneAngleDeg or 360
+                            local inCone = (cone >= 360) or (angleDeg <= (cone * 0.5) + 1e-4)
+                            if inCone then
+                                chosenSkill = sk
+                                break
+                            elseif blockedByConeSkill == nil then
+                                blockedByConeSkill = sk
+                            end
+                        end
+                    end
+                end
+            end
+
+            -- Step 5: Compute leash-safe movement vector
+            local moveDir = self:computeMoveDirection(controlled, target, minReadyRange)
+
+            -- Step 6: Drive unit (cast skill if cone-aligned, otherwise turn/move to align)
+            if chosenSkill then
+                local okDrive = self._bridge:driveControlledUnit(controlled, {
+                    aimDirection = aimDir,
+                    targetPosition = targetPos,
+                    moveDirection = moveDir,
+                    targetId = target.id,
+                    skillSlot = chosenSkill.slot,
+                    skillName = chosenSkill.name,
+                    bypassThrottle = true,
+                })
+                if okDrive then
+                    local cdKey = tostring(controlled.id) .. ":" .. string.lower(chosenSkill.name)
+                    if (chosenSkill.cooldown or 0) > 0 then
+                        self._skillCooldowns[cdKey] = now + chosenSkill.cooldown
+                    end
+                    self._facing[controlled.id] = aimDir
+                    local evt = {
+                        towerId = controlled.id,
+                        towerName = controlled.name,
+                        skillName = chosenSkill.name,
+                        skillSlot = chosenSkill.slot,
+                        targetId = target.id,
+                        targetName = target.name,
+                        angleDeg = angleDeg,
+                        distance = dist,
+                        timestamp = now,
+                    }
+                    if self._eventBus then
+                        self._eventBus:emit("controller:skill_used", evt)
+                    end
+                    return {
+                        action = "skill_used",
+                        towerId = controlled.id,
+                        targetId = target.id,
+                        skillName = chosenSkill.name,
+                        skillSlot = chosenSkill.slot,
+                        angleDeg = angleDeg,
+                        moveDirection = moveDir,
+                    }
+                end
+                return { action = "drive_failed", towerId = controlled.id, skillName = chosenSkill.name }
+            end
+
+            -- No skill passed cone/range/CD gate: send orientation & movement update
+            local okAim = self._bridge:driveControlledUnit(controlled, {
+                aimDirection = aimDir,
+                targetPosition = targetPos,
+                moveDirection = moveDir,
+                targetId = target.id,
+                bypassThrottle = true,
+            })
+            if okAim then
+                self._facing[controlled.id] = aimDir
+            end
+
+            return {
+                action = blockedByConeSkill and "aligning_cone" or "aiming",
+                towerId = controlled.id,
+                targetId = target.id,
+                blockedSkill = blockedByConeSkill and blockedByConeSkill.name or nil,
+                angleDeg = angleDeg,
+                moveDirection = moveDir,
+            }
+        end
+
+        function UnitController:start()
+            if self._running then
+                return
+            end
+            self._running = true
+            if self._eventBus then
+                local interval = self:_cfg("updateInterval", 0.2) or 0.2
+                self._loopHandle = self._eventBus:startLoop(interval, function()
+                    if self._running and self:isEnabled() then
+                        self:tick()
+                    end
+                end, "unit_controller_loop")
+            end
+        end
+
+        function UnitController:stop()
+            self._running = false
+            if self._loopHandle and type(self._loopHandle.stop) == "function" then
+                pcall(function()
+                    self._loopHandle:stop()
+                end)
+            end
+            self._loopHandle = nil
+        end
+
+        function UnitController:destroy()
+            self:stop()
+            if self._isAutoPiloting and self._bridge then
+                local controlled = self._scanner and self._scanner:getControlledTower() or nil
+                pcall(function()
+                    self._bridge:exitUnitControl(controlled or self._pilotedTowerId, { bypassThrottle = true })
+                end)
+            end
+            self._isAutoPiloting = false
+            self._pilotedTowerId = nil
+            self._lockedTargetId = nil
+            self._isSuspended = false
+            self._wasAutoPilotingBeforeSuspend = false
+        end
+
+        return UnitController
     end
     return Import("init")
 end

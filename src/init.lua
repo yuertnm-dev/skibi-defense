@@ -8,12 +8,14 @@ local Config = Import("core/config")
 local Constants = Import("game/constants")
 local StateScanner = Import("game/state_scanner")
 local ActionBridge = Import("game/action_bridge")
+local SkillScheduler = Import("modules/skill_scheduler")
+local UnitController = Import("modules/unit_controller")
 
 local App = {}
 App.__index = App
 
 App.Name = "SkibiDefense"
-App.Version = "0.2.0"
+App.Version = "0.3.0"
 
 --- Known Skibi Defense PlaceIds imported from game/constants.
 --- PlaceId 0 represents offline / Roblox Studio testing environments.
@@ -116,9 +118,32 @@ function App.bootstrap(opts)
         scanner = scanner,
     })
 
+    -- Step 7: Initialize Combat Intelligence Modules (SkillScheduler, UnitController)
+    local skillScheduler = SkillScheduler.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        constants = Constants,
+        scanner = scanner,
+        bridge = bridge,
+    })
+
+    local unitController = UnitController.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        constants = Constants,
+        scanner = scanner,
+        bridge = bridge,
+    })
+
     eventBus:addCleanup(function()
+        skillScheduler:destroy()
+        unitController:destroy()
         bridge:destroy()
-    end, "action_bridge_cleanup")
+    end, "combat_and_bridge_cleanup")
 
     local self = setmetatable({
         Name = App.Name,
@@ -135,6 +160,8 @@ function App.bootstrap(opts)
         Constants = Constants,
         Scanner = scanner,
         Bridge = bridge,
+        SkillScheduler = skillScheduler,
+        UnitController = unitController,
     }, App)
 
     Env.SetInstance(self)
@@ -170,6 +197,13 @@ function App:start()
         end, "state_scanner_loop")
     end
 
+    if self.SkillScheduler then
+        self.SkillScheduler:start()
+    end
+    if self.UnitController then
+        self.UnitController:start()
+    end
+
     self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
     self.EventBus:emit("app:started", {
         version = self.Version,
@@ -191,6 +225,18 @@ function App:unload()
 
     if self.EventBus and not self.EventBus:isDestroyed() then
         self.EventBus:emit("app:unloading", { version = self.Version })
+    end
+
+    if self.SkillScheduler then
+        pcall(function()
+            self.SkillScheduler:destroy()
+        end)
+    end
+
+    if self.UnitController then
+        pcall(function()
+            self.UnitController:destroy()
+        end)
     end
 
     if self.Bridge then

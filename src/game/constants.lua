@@ -261,10 +261,10 @@ Constants.UnitCatalog = {
         chainGroup = nil,
         aliases = { "G-Man 5.0", "GToilet 5.0" },
         skills = {
-            Core = { slot = 1, range = 999, cooldown = 100, coneAngleDeg = 360 },
-            HeavyPunch = { slot = 2, range = 45, cooldown = 25, coneAngleDeg = 35 },
-            Combo = { slot = 3, range = 35, cooldown = 10, coneAngleDeg = 15 },
-            Laser = { slot = 4, range = 140, cooldown = 0.4, coneAngleDeg = 20 },
+            Core = { slot = 1, range = 999, cooldown = 100, coneAngleDeg = 360, priority = 100, isUltimate = true },
+            HeavyPunch = { slot = 2, range = 45, cooldown = 25, coneAngleDeg = 35, priority = 80 },
+            Combo = { slot = 3, range = 35, cooldown = 10, coneAngleDeg = 15, priority = 60 },
+            Laser = { slot = 4, range = 140, cooldown = 0.4, coneAngleDeg = 20, priority = 30 },
         },
     },
     ["Upgraded DJ Toilet Mech"] = {
@@ -274,8 +274,8 @@ Constants.UnitCatalog = {
         chainGroup = nil,
         aliases = { "DJ Toilet Mech", "UDJTM" },
         skills = {
-            SonicBlast = { slot = 1, range = 80, cooldown = 15, coneAngleDeg = 45 },
-            BassDrop = { slot = 2, range = 100, cooldown = 35, coneAngleDeg = 360 },
+            SonicBlast = { slot = 1, range = 80, cooldown = 15, coneAngleDeg = 45, priority = 50 },
+            BassDrop = { slot = 2, range = 100, cooldown = 35, coneAngleDeg = 360, priority = 80 },
         },
     },
     ["Upgraded Colossal TV Guy"] = {
@@ -285,9 +285,9 @@ Constants.UnitCatalog = {
         chainGroup = nil,
         aliases = { "Astro Upgraded Titan TV Man", "Upgraded Titan TV Man", "UTTVM" },
         skills = {
-            RedScreen = { slot = 1, range = 110, cooldown = 30, coneAngleDeg = 60 },
-            SwordSlash = { slot = 2, range = 45, cooldown = 12, coneAngleDeg = 40 },
-            CoreBeam = { slot = 3, range = 180, cooldown = 45, coneAngleDeg = 20 },
+            RedScreen = { slot = 1, range = 110, cooldown = 30, coneAngleDeg = 60, priority = 75 },
+            SwordSlash = { slot = 2, range = 45, cooldown = 12, coneAngleDeg = 40, priority = 60 },
+            CoreBeam = { slot = 3, range = 180, cooldown = 45, coneAngleDeg = 20, priority = 90 },
         },
     },
     ["Upgraded Speaker Mech"] = {
@@ -297,8 +297,8 @@ Constants.UnitCatalog = {
         chainGroup = nil,
         aliases = { "Speaker Mech" },
         skills = {
-            Soundwave = { slot = 1, range = 70, cooldown = 14, coneAngleDeg = 50 },
-            Blaster = { slot = 2, range = 120, cooldown = 1.5, coneAngleDeg = 20 },
+            Soundwave = { slot = 1, range = 70, cooldown = 14, coneAngleDeg = 50, priority = 70 },
+            Blaster = { slot = 2, range = 120, cooldown = 1.5, coneAngleDeg = 20, priority = 30 },
         },
     },
     ["Ultimate Clockman"] = {
@@ -308,7 +308,7 @@ Constants.UnitCatalog = {
         chainGroup = "timestop",
         aliases = { "Upgraded Titan Clockman", "UTCM Clock" },
         skills = {
-            TimeStop = { slot = 1, range = 999, cooldown = 90, coneAngleDeg = 360 },
+            TimeStop = { slot = 1, range = 999, cooldown = 90, coneAngleDeg = 360, duration = 10 },
         },
     },
     ["Clock Girl"] = {
@@ -318,7 +318,7 @@ Constants.UnitCatalog = {
         chainGroup = "slow",
         aliases = { "Clockwoman", "Clock Woman" },
         skills = {
-            TimeSlow = { slot = 1, range = 999, cooldown = 45, coneAngleDeg = 360 },
+            TimeSlow = { slot = 1, range = 999, cooldown = 45, coneAngleDeg = 360, duration = 8 },
         },
     },
     ["Dancing Camera"] = {

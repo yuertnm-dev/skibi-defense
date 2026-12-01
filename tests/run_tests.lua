@@ -1,4 +1,4 @@
---- Automated offline unit test suite for Skibi Defense (Round #1 + Round #2).
+--- Automated offline unit test suite for Skibi Defense (Round #1 + Round #2 + Round #3).
 --- Compatible with Lua 5.1, LuaJIT, and Roblox Luau.
 
 local MockRoblox = dofile("tests/mock_roblox.lua")
@@ -722,10 +722,622 @@ runTest("bridge: Remote Sniffer Lite captures calls & restores original __nameca
 end)
 
 --------------------------------------------------------------------------------
--- Bundle Integration Tests (dist/skibi_defense.lua v0.2.0)
+-- Round #3 Tests: SkillScheduler & UnitController
 --------------------------------------------------------------------------------
 
-runTest("dist/skibi_defense.lua: v0.2.0 standalone load, scanner loop, sniffer restore & re-execute auto-unload", function()
+runTest("scheduler: parseWaveSpec, rule CRUD/config sync, presets, waveDelaySec & oncePerWave", function()
+    local ctx = MockRoblox.install({ playerName = "PlayerOne" })
+    local Import = MockRoblox.createImport("src")
+    local Config = Import("core/config")
+    local EventBus = Import("core/event_bus")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local SkillScheduler = Import("modules/skill_scheduler")
+
+    -- Wave spec parsing
+    local ws = SkillScheduler.parseWaveSpec("10, 15, 20-25, 30")
+    assertTrue(ws[10] and ws[15] and ws[20] and ws[22] and ws[25] and ws[30], "string expression parsed")
+    assertNil(ws[11], "11 not in set")
+    assertNil(ws[26], "26 not in set")
+
+    local wsArr = SkillScheduler.parseWaveSpec({ 5, 10, 15 })
+    assertTrue(wsArr[5] and wsArr[10] and wsArr[15], "array wave spec parsed")
+
+    local templates = SkillScheduler.getPresetTemplates()
+    assertTrue(#templates >= 4, "at least 4 built-in preset templates")
+
+    -- Setup remotes & battlefield
+    local remotesFolder = ctx.createInstance("Folder", "Remotes")
+    local useAbRem = ctx.createRemoteEvent("UseAbility")
+    remotesFolder:AddChild(useAbRem)
+    ctx.replicatedStorage:AddChild(remotesFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    local waveVal = ctx.createInstance("IntValue", "Wave", { Value = 20 })
+    matchInfo:AddChild(waveVal)
+    matchInfo:AddChild(ctx.createInstance("IntValue", "BaseHP", { Value = 1000 }))
+    matchInfo:AddChild(ctx.createInstance("IntValue", "MaxBaseHP", { Value = 1000 }))
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local tvUnit = ctx.createInstance("Model", "Upgraded Colossal TV Guy", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    tvUnit:SetAttribute("Id", "tv_1")
+    tvUnit:SetAttribute("Owner", "PlayerOne")
+    tvUnit:SetAttribute("Level", 5)
+    towersFolder:AddChild(tvUnit)
+    ctx.workspace:AddChild(towersFolder)
+
+    local simTime = 100
+    local clockFn = function() return simTime end
+    local bus = EventBus.new()
+    local cfg = Config.new({ eventBus = bus })
+    cfg:set("skillScheduler.enabled", true)
+
+    local scanner = StateScanner.new({ eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+
+    local scheduler = SkillScheduler.new({
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    local castEvents = {}
+    bus:on("scheduler:skill_cast", function(evt)
+        castEvents[#castEvents + 1] = evt
+    end)
+
+    -- Rule CRUD + Config sync
+    local added = scheduler:addRule({
+        id = "wave_burst",
+        unitName = "Upgraded Colossal TV Guy",
+        ability = "RedScreen",
+        waves = "10, 15, 20-25",
+        waveDelaySec = 3,
+        oncePerWave = true,
+        cooldownSec = 1,
+    })
+    assertEqual(added.id, "wave_burst", "rule added")
+    assertEqual(#cfg:get("skillScheduler.rules"), 1, "rule synced to config")
+
+    assertTrue(scheduler:updateRule("wave_burst", { priority = 50 }), "rule updated")
+    assertEqual(scheduler:getRules()[1].priority, 50, "priority updated")
+
+    -- Wave 20 at t=100 (waveElapsed = 0 < 3) -> should NOT fire
+    scanner:scan()
+    local r1 = scheduler:tick()
+    assertEqual(#r1.casts, 0, "blocked by waveDelaySec=3 at elapsed=0")
+
+    -- Wave 20 at t=103.5 (waveElapsed = 3.5 >= 3) -> should fire once
+    simTime = 103.5
+    scanner:scan()
+    local r2 = scheduler:tick()
+    assertEqual(#r2.casts, 1, "fired after waveDelaySec elapsed")
+    assertEqual(#castEvents, 1, "scheduler:skill_cast event emitted")
+    assertEqual(#useAbRem.calls, 1, "UseAbility remote invoked")
+
+    -- Wave 20 at t=106 (cooldown expired, but oncePerWave=true) -> must NOT fire again
+    simTime = 106
+    scanner:scan()
+    local r3 = scheduler:tick()
+    assertEqual(#r3.casts, 0, "blocked by oncePerWave on same wave 20")
+
+    -- Advance to wave 21, elapsed 3.1s -> fires again
+    waveVal.Value = 21
+    simTime = 110
+    scanner:scan()
+    assertEqual(#scheduler:tick().casts, 0, "wave 21 elapsed=0 blocked by waveDelaySec")
+    simTime = 113.1
+    scanner:scan()
+    assertEqual(#scheduler:tick().casts, 1, "wave 21 fired after 3.1s delay")
+
+    -- Disable & remove
+    assertTrue(scheduler:setRuleEnabled("wave_burst", false), "rule disabled")
+    assertTrue(scheduler:removeRule("wave_burst"), "rule removed")
+    assertEqual(#scheduler:getRules(), 0, "rules empty")
+end)
+
+runTest("scheduler: boss multi-condition (boss/HP/shield/inRange) & emergency base HP OR trigger", function()
+    local ctx = MockRoblox.install({ playerName = "PlayerOne" })
+    local Import = MockRoblox.createImport("src")
+    local Config = Import("core/config")
+    local EventBus = Import("core/event_bus")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local SkillScheduler = Import("modules/skill_scheduler")
+
+    local remotesFolder = ctx.createInstance("Folder", "Remotes")
+    local useAbRem = ctx.createRemoteEvent("UseAbility")
+    remotesFolder:AddChild(useAbRem)
+    ctx.replicatedStorage:AddChild(remotesFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:AddChild(ctx.createInstance("IntValue", "Wave", { Value = 25 }))
+    local baseHpVal = ctx.createInstance("IntValue", "BaseHP", { Value = 900 })
+    matchInfo:AddChild(baseHpVal)
+    matchInfo:AddChild(ctx.createInstance("IntValue", "MaxBaseHP", { Value = 1000 }))
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local g5 = ctx.createInstance("Model", "G-Toilet 5.0", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    g5:SetAttribute("Id", "g5_1")
+    g5:SetAttribute("Owner", "PlayerOne")
+    towersFolder:AddChild(g5)
+
+    local clockGirl = ctx.createInstance("Model", "Clock Girl", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    clockGirl:SetAttribute("Id", "cg_1")
+    clockGirl:SetAttribute("Owner", "PlayerOne")
+    towersFolder:AddChild(clockGirl)
+    ctx.workspace:AddChild(towersFolder)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    local boss = ctx.createInstance("Model", "A Familiar Face", { Position = MockRoblox.Vector3.new(200, 0, 0) })
+    boss:SetAttribute("Id", "boss_ff")
+    boss:SetAttribute("HP", 60000000)
+    boss:SetAttribute("MaxHP", 100000000) -- 60% HP
+    boss:SetAttribute("Shield", 0)
+    boss:SetAttribute("PathProgress", 0.3)
+    enemiesFolder:AddChild(boss)
+    ctx.workspace:AddChild(enemiesFolder)
+
+    local simTime = 10
+    local clockFn = function() return simTime end
+    local bus = EventBus.new()
+    local cfg = Config.new({ eventBus = bus })
+    cfg:set("skillScheduler.enabled", true)
+
+    local scanner = StateScanner.new({ eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+
+    local scheduler = SkillScheduler.new({
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    scheduler:addRule({
+        id = "boss_shield_combo",
+        unitName = "G-Toilet 5.0",
+        ability = "HeavyPunch",
+        conditionLogic = "AND",
+        requireBoss = true,
+        bossNames = { "Familiar Face" },
+        bossHpPercentMin = 20,
+        bossHpPercentMax = 80,
+        requireBossShield = true,
+        requireEnemyInRange = true,
+        rangeOverride = 60,
+        cooldownSec = 25,
+    })
+
+    scheduler:addRule({
+        id = "emergency_slow",
+        unitName = "Clock Girl",
+        ability = "TimeSlow",
+        conditionLogic = "OR",
+        emergencyBaseHpPercent = 25,
+        minPathProgress = 0.9,
+        cooldownSec = 45,
+    })
+
+    -- Boss out of range (200 > 60) and shield=0 -> neither rule fires
+    scanner:scan()
+    assertEqual(#scheduler:tick().casts, 0, "no cast when boss out of range & unshielded")
+
+    -- Boss moves in range (40 <= 60) but shield still 0 -> blocked
+    boss.Position = MockRoblox.Vector3.new(40, 0, 0)
+    scanner:scan()
+    assertEqual(#scheduler:tick().casts, 0, "blocked when boss shield is 0")
+
+    -- Boss activates shield=5000000 while HP=60% (in 20-80%) and in range -> fires!
+    boss:SetAttribute("Shield", 5000000)
+    scanner:scan()
+    local rBoss = scheduler:tick()
+    assertEqual(#rBoss.casts, 1, "boss multi-condition rule fired")
+    assertEqual(rBoss.casts[1].ruleId, "boss_shield_combo", "boss_shield_combo cast")
+
+    -- Emergency base HP drops to 20% (<= 25%) -> OR rule fires immediately
+    baseHpVal.Value = 200
+    scanner:scan()
+    local rEmerg = scheduler:tick()
+    assertEqual(#rEmerg.casts, 1, "emergency base HP rule fired")
+    assertEqual(rEmerg.casts[1].ruleId, "emergency_slow", "emergency_slow cast")
+end)
+
+runTest("scheduler: chainGroup anti-overlap stagger (2x Ultimate Clockman) & stunned skip", function()
+    local ctx = MockRoblox.install({ playerName = "PlayerOne" })
+    local Import = MockRoblox.createImport("src")
+    local Config = Import("core/config")
+    local EventBus = Import("core/event_bus")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local SkillScheduler = Import("modules/skill_scheduler")
+
+    local remotesFolder = ctx.createInstance("Folder", "Remotes")
+    local useAbRem = ctx.createRemoteEvent("UseAbility")
+    remotesFolder:AddChild(useAbRem)
+    ctx.replicatedStorage:AddChild(remotesFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:AddChild(ctx.createInstance("IntValue", "Wave", { Value = 30 }))
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local cm1 = ctx.createInstance("Model", "Ultimate Clockman", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    cm1:SetAttribute("Id", "cm_1")
+    cm1:SetAttribute("Owner", "PlayerOne")
+    cm1:SetAttribute("IsStunned", true) -- Stunned initially!
+    towersFolder:AddChild(cm1)
+
+    local cm2 = ctx.createInstance("Model", "Ultimate Clockman", { Position = MockRoblox.Vector3.new(10, 0, 0) })
+    cm2:SetAttribute("Id", "cm_2")
+    cm2:SetAttribute("Owner", "PlayerOne")
+    towersFolder:AddChild(cm2)
+    ctx.workspace:AddChild(towersFolder)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    local boss = ctx.createInstance("Model", "Scientist Boss Toilet", { Position = MockRoblox.Vector3.new(25, 20, 0) })
+    boss:SetAttribute("Id", "boss_1")
+    boss:SetAttribute("HP", 100000000)
+    boss:SetAttribute("MaxHP", 100000000)
+    enemiesFolder:AddChild(boss)
+    ctx.workspace:AddChild(enemiesFolder)
+
+    local simTime = 50
+    local clockFn = function() return simTime end
+    local bus = EventBus.new()
+    local cfg = Config.new({ eventBus = bus })
+    cfg:set("skillScheduler.enabled", true)
+
+    local scanner = StateScanner.new({ eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+
+    local scheduler = SkillScheduler.new({
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    scheduler:addRule({
+        id = "ts_chain",
+        unitName = "Ultimate Clockman",
+        ability = "TimeStop",
+        requireBoss = true,
+        chainGroup = "timestop",
+        chainDurationSec = 10,
+        chainBufferSec = 0.3,
+        cooldownSec = 90,
+    })
+
+    -- t=50: cm_1 is stunned -> skipped; cm_2 casts TimeStop and locks timestop until 50 + 9.7 = 59.7
+    scanner:scan()
+    local r1 = scheduler:tick()
+    assertEqual(#r1.casts, 1, "only 1 TimeStop cast in tick")
+    assertEqual(r1.casts[1].towerId, "cm_2", "stunned cm_1 skipped, cm_2 cast")
+    assertNotNil(scheduler:getChainLock("timestop"), "timestop chain lock active")
+
+    -- t=55: cm_1 recovers from stun, but chain lock active (55 < 59.7) -> must NOT overlap!
+    cm1:SetAttribute("IsStunned", false)
+    simTime = 55
+    scanner:scan()
+    local r2 = scheduler:tick()
+    assertEqual(#r2.casts, 0, "cm_1 queued while timestop chain lock active")
+
+    -- t=59.8: chain lock expired -> cm_1 seamlessly relays TimeStop!
+    simTime = 59.8
+    scanner:scan()
+    local r3 = scheduler:tick()
+    assertEqual(#r3.casts, 1, "cm_1 relayed TimeStop after chain lock expired")
+    assertEqual(r3.casts[1].towerId, "cm_1", "cm_1 took over relay")
+    assertEqual(#useAbRem.calls, 2, "total 2 staggered TimeStop casts")
+end)
+
+runTest("unit_controller: boss_only auto enter/exit lifecycle & withControlSuspended yield/resume", function()
+    local ctx = MockRoblox.install({ playerName = "PlayerOne" })
+    local Import = MockRoblox.createImport("src")
+    local Config = Import("core/config")
+    local EventBus = Import("core/event_bus")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local UnitController = Import("modules/unit_controller")
+
+    local remotesFolder = ctx.createInstance("Folder", "Remotes")
+    local enterRem = ctx.createRemoteEvent("EnterControl")
+    local exitRem = ctx.createRemoteEvent("ExitControl")
+    local driveRem = ctx.createRemoteEvent("DriveUnit")
+    local placeRem = ctx.createRemoteEvent("PlaceTower")
+    local deselectRem = ctx.createRemoteEvent("DeselectTower")
+    remotesFolder:AddChild(enterRem)
+    remotesFolder:AddChild(exitRem)
+    remotesFolder:AddChild(driveRem)
+    remotesFolder:AddChild(placeRem)
+    remotesFolder:AddChild(deselectRem)
+    ctx.replicatedStorage:AddChild(remotesFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:AddChild(ctx.createInstance("IntValue", "Wave", { Value = 18 }))
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local g5 = ctx.createInstance("Model", "G-Toilet 5.0", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    g5:SetAttribute("Id", "g5_pilot")
+    g5:SetAttribute("Owner", "PlayerOne")
+    g5:SetAttribute("IsControlled", false)
+    towersFolder:AddChild(g5)
+    ctx.workspace:AddChild(towersFolder)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    local mob = ctx.createInstance("Model", "Normal Toilet", { Position = MockRoblox.Vector3.new(30, 0, 0) })
+    mob:SetAttribute("Id", "mob_1")
+    mob:SetAttribute("HP", 1000)
+    mob:SetAttribute("MaxHP", 1000)
+    enemiesFolder:AddChild(mob)
+    ctx.workspace:AddChild(enemiesFolder)
+
+    -- Mirror control remote calls onto mock tower attribute
+    local simTime = 10
+    local clockFn = function() return simTime end
+    local bus = EventBus.new()
+    local cfg = Config.new({ eventBus = bus })
+    cfg:set("unitControl.enabled", true)
+    cfg:set("unitControl.pilotMode", "boss_only")
+
+    local scanner = StateScanner.new({ eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+
+    local ctrl = UnitController.new({
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    local pilotEvents = {}
+    bus:on("controller:pilot_changed", function(evt)
+        pilotEvents[#pilotEvents + 1] = evt
+    end)
+
+    -- No boss present -> boss_only stays idle
+    scanner:scan()
+    local t1 = ctrl:tick()
+    assertEqual(t1.action, "waiting_for_boss", "stays idle without boss in boss_only mode")
+    assertFalse(ctrl:isAutoPiloting(), "not auto-piloting")
+    assertEqual(#enterRem.calls, 0, "EnterControl not called")
+
+    -- Boss spawns -> immediately enters control
+    local boss = ctx.createInstance("Model", "Scientist Boss Toilet", { Position = MockRoblox.Vector3.new(30, 20, 0) })
+    boss:SetAttribute("Id", "boss_sci")
+    boss:SetAttribute("HP", 50000000)
+    boss:SetAttribute("MaxHP", 50000000)
+    enemiesFolder:AddChild(boss)
+
+    scanner:scan()
+    local t2 = ctrl:tick()
+    assertTrue(ctrl:isAutoPiloting(), "auto-piloting entered when boss spawned")
+    assertEqual(#enterRem.calls, 1, "EnterControl fired")
+    assertTrue(t2.action == "skill_used" or t2.action == "aligning_cone" or t2.action == "aiming", "engaged boss immediately")
+    g5:SetAttribute("IsControlled", true)
+
+    -- Seamless yield via withControlSuspended (e.g. macro places a tower)
+    local insideControlledState = nil
+    local okYield, yieldRes = ctrl:withControlSuspended(function()
+        insideControlledState = ctrl:isAutoPiloting()
+        bridge:placeTower(1, { x = 10, y = 0, z = 10 }, 0)
+        return "placed_ok"
+    end)
+    assertTrue(okYield, "withControlSuspended succeeded")
+    assertEqual(yieldRes, "placed_ok", "fn return value forwarded")
+    assertFalse(insideControlledState, "control exited during suspended callback")
+    assertEqual(#exitRem.calls, 1, "ExitControl called on suspend")
+    assertEqual(#placeRem.calls, 1, "PlaceTower executed cleanly while suspended")
+    assertTrue(ctrl:isAutoPiloting(), "control smoothly resumed after callback while boss alive")
+    assertEqual(#enterRem.calls, 2, "EnterControl re-invoked on resume")
+
+    -- Boss defeated -> automatically exits control
+    boss:SetAttribute("HP", 0)
+    g5:SetAttribute("IsControlled", true)
+    scanner:scan()
+    local t3 = ctrl:tick()
+    assertEqual(t3.action, "exited", "exited control after boss defeated")
+    assertFalse(ctrl:isAutoPiloting(), "auto-piloting false after boss cleared")
+    assertEqual(#exitRem.calls, 2, "ExitControl called on boss clear")
+    assertTrue(#pilotEvents >= 4, "pilot_changed events emitted for enter/suspend/resume/exit")
+end)
+
+runTest("unit_controller: cluster_aoe/flying_first/boss_first targeting, 15deg cone gate, saveUltForBoss & leash", function()
+    local ctx = MockRoblox.install({ playerName = "PlayerOne" })
+    local Import = MockRoblox.createImport("src")
+    local Config = Import("core/config")
+    local EventBus = Import("core/event_bus")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local UnitController = Import("modules/unit_controller")
+
+    local remotesFolder = ctx.createInstance("Folder", "Remotes")
+    local enterRem = ctx.createRemoteEvent("EnterControl")
+    local exitRem = ctx.createRemoteEvent("ExitControl")
+    local driveRem = ctx.createRemoteEvent("DriveUnit")
+    remotesFolder:AddChild(enterRem)
+    remotesFolder:AddChild(exitRem)
+    remotesFolder:AddChild(driveRem)
+    ctx.replicatedStorage:AddChild(remotesFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:AddChild(ctx.createInstance("IntValue", "Wave", { Value = 15 }))
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local g5 = ctx.createInstance("Model", "G-Toilet 5.0", { Position = MockRoblox.Vector3.new(0, 0, 0) })
+    g5:SetAttribute("Id", "g5_combat")
+    g5:SetAttribute("Owner", "PlayerOne")
+    g5:SetAttribute("IsControlled", true)
+    towersFolder:AddChild(g5)
+    ctx.workspace:AddChild(towersFolder)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    -- Isolated high-progress ground mob at (0, 0, 25)
+    local soloMob = ctx.createInstance("Model", "Fast Toilet", { Position = MockRoblox.Vector3.new(0, 0, 25) })
+    soloMob:SetAttribute("Id", "e_solo")
+    soloMob:SetAttribute("HP", 10000)
+    soloMob:SetAttribute("MaxHP", 10000)
+    soloMob:SetAttribute("PathProgress", 0.9)
+    enemiesFolder:AddChild(soloMob)
+
+    -- Cluster of 3 mobs around (100, 0, 0)
+    for i = 1, 3 do
+        local cMob = ctx.createInstance("Model", "Cluster Mob " .. tostring(i), {
+            Position = MockRoblox.Vector3.new(100 + i * 2, 0, 0),
+        })
+        cMob:SetAttribute("Id", "e_cluster_" .. tostring(i))
+        cMob:SetAttribute("HP", 5000)
+        cMob:SetAttribute("MaxHP", 5000)
+        cMob:SetAttribute("PathProgress", 0.4)
+        enemiesFolder:AddChild(cMob)
+    end
+
+    -- Flying non-boss mob at (0, 25, 30)
+    local flyer = ctx.createInstance("Model", "Jetpack Toilet", { Position = MockRoblox.Vector3.new(0, 25, 30) })
+    flyer:SetAttribute("Id", "e_fly")
+    flyer:SetAttribute("HP", 8000)
+    flyer:SetAttribute("MaxHP", 8000)
+    flyer:SetAttribute("IsFlying", true)
+    flyer:SetAttribute("PathProgress", 0.5)
+    enemiesFolder:AddChild(flyer)
+    ctx.workspace:AddChild(enemiesFolder)
+
+    local simTime = 100
+    local clockFn = function() return simTime end
+    local bus = EventBus.new()
+    local cfg = Config.new({ eventBus = bus })
+    cfg:set("unitControl.enabled", true)
+    cfg:set("unitControl.pilotMode", "manual_assist")
+    cfg:set("unitControl.aoeRadius", 20)
+    cfg:set("unitControl.saveUltForBoss", true)
+    cfg:set("unitControl.ultCooldownThreshold", 60)
+
+    local scanner = StateScanner.new({ eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+
+    local ctrl = UnitController.new({
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    local snap = scanner:scan()
+    local tower = scanner:getControlledTower()
+    assertNotNil(tower, "controlled tower found")
+
+    -- 1. Targeting strategy checks (clear lock between strategy checks)
+    ctrl:clearLockedTarget()
+    local tgtCluster, metaCluster = ctrl:acquireTarget(tower, snap, "cluster_aoe")
+    assertTrue(tgtCluster.id:find("e_cluster_", 1, true) ~= nil, "cluster_aoe picks 3-mob cluster center")
+    assertEqual(metaCluster.clusterCount, 3, "cluster count is 3")
+
+    ctrl:clearLockedTarget()
+    local tgtFly = ctrl:acquireTarget(tower, snap, "flying_first")
+    assertEqual(tgtFly.id, "e_fly", "flying_first prioritizes flying enemy")
+
+    -- Add a Boss and test boss_first
+    local boss = ctx.createInstance("Model", "Astro Juggernaut", { Position = MockRoblox.Vector3.new(0, 0, 30) })
+    boss:SetAttribute("Id", "boss_jug")
+    boss:SetAttribute("HP", 90000000)
+    boss:SetAttribute("MaxHP", 90000000)
+    enemiesFolder:AddChild(boss)
+    snap = scanner:scan()
+
+    ctrl:clearLockedTarget()
+    local tgtBoss = ctrl:acquireTarget(tower, snap, "boss_first")
+    assertEqual(tgtBoss.id, "boss_jug", "boss_first prioritizes Boss")
+
+    -- 2. Narrow cone gate (15 deg Combo) + saveUltForBoss test:
+    -- Remove boss so saveUltForBoss holds Core (100s CD >= 60s), and keep only soloMob at (0, 0, 25)
+    enemiesFolder:RemoveChild(boss)
+    enemiesFolder:RemoveChild(flyer)
+    for _, ch in ipairs(enemiesFolder:GetChildren()) do
+        if ch.Name:find("Cluster Mob", 1, true) then
+            enemiesFolder:RemoveChild(ch)
+        end
+    end
+
+    -- Put HeavyPunch & Laser on cooldown via Abilities folder so only Core (saved!) and Combo (15 deg, range 35) are ready
+    local abFolder = ctx.createInstance("Folder", "Abilities")
+    local hpAb = ctx.createInstance("Folder", "HeavyPunch")
+    hpAb:SetAttribute("Slot", 2)
+    hpAb:SetAttribute("Cooldown", 25)
+    hpAb:SetAttribute("Remaining", 20)
+    hpAb:SetAttribute("Ready", false)
+    abFolder:AddChild(hpAb)
+    local laserAb = ctx.createInstance("Folder", "Laser")
+    laserAb:SetAttribute("Slot", 4)
+    laserAb:SetAttribute("Cooldown", 0.4)
+    laserAb:SetAttribute("Remaining", 0.3)
+    laserAb:SetAttribute("Ready", false)
+    abFolder:AddChild(laserAb)
+    g5:AddChild(abFolder)
+
+    -- Face +X (1, 0, 0) while target is at +Z (0, 0, 25) -> 90 deg off (> 7.5 deg half-cone of 15 deg Combo)
+    ctrl:clearLockedTarget()
+    ctrl:setFacing("g5_combat", { x = 1, y = 0, z = 0 })
+    cfg:set("unitControl.targetMode", "first")
+
+    scanner:scan()
+    local tickAlign = ctrl:tick()
+    assertEqual(tickAlign.action, "aligning_cone", "narrow 15deg Combo gated while 90deg off-axis; Core saved for Boss")
+    assertEqual(tickAlign.blockedSkill, "Combo", "Combo was the cone-gated skill")
+    assertEqual(#driveRem.calls, 1, "DriveUnit called once to turn/align")
+    assertNil(driveRem.calls[1][2].skillSlot, "no skillSlot pressed during alignment turn")
+
+    -- Next tick: unit is now aligned toward +Z -> Combo fires!
+    local tickFire = ctrl:tick()
+    assertEqual(tickFire.action, "skill_used", "Combo fired once aligned within 15deg cone")
+    assertEqual(tickFire.skillName, "Combo", "Combo skill used")
+    assertEqual(driveRem.calls[2][2].skillSlot, 3, "Combo slot 3 sent")
+
+    -- Now spawn a Boss -> saveUltForBoss releases Core (360 deg omnidirectional, slot 1)!
+    enemiesFolder:AddChild(boss)
+    cfg:set("unitControl.targetMode", "boss_first")
+    ctrl:setFacing("g5_combat", { x = 1, y = 0, z = 0 }) -- even 90deg off, Core is 360deg!
+    scanner:scan()
+    local tickUlt = ctrl:tick()
+    assertEqual(tickUlt.action, "skill_used", "Core unleashed immediately when Boss appears")
+    assertEqual(tickUlt.skillName, "Core", "Core ultimate used on Boss")
+
+    -- 3. Leash positioning test: anchor at (0,0,0), leashRadius=20, unit at (25,0,0) -> returns toward anchor
+    cfg:set("unitControl.movementMode", "leash_chase")
+    cfg:set("unitControl.leashRadius", 20)
+    ctrl:setAnchor("g5_combat", { x = 0, y = 0, z = 0 })
+    g5.Position = MockRoblox.Vector3.new(25, 0, 0)
+    scanner:scan()
+    local moveBack = ctrl:computeMoveDirection(scanner:getControlledTower(), boss, 35, "leash_chase")
+    assertTrue(moveBack.x < -0.5, "leash_chase pulls unit back toward anchor when beyond leashRadius")
+
+    -- 4. Stun pause check
+    g5:SetAttribute("IsStunned", true)
+    scanner:scan()
+    local tickStun = ctrl:tick()
+    assertEqual(tickStun.action, "stunned_pause", "pauses driving while controlled unit is stunned")
+end)
+
+--------------------------------------------------------------------------------
+-- Bundle Integration Tests (dist/skibi_defense.lua v0.3.0)
+--------------------------------------------------------------------------------
+
+runTest("dist/skibi_defense.lua: v0.3.0 standalone load, combat modules, sniffer restore & re-execute auto-unload", function()
     local ctx = MockRoblox.install({
         placeId = 14279693118,
         withExecutorFS = false,
@@ -739,11 +1351,13 @@ runTest("dist/skibi_defense.lua: v0.2.0 standalone load, scanner loop, sniffer r
 
     local app1 = chunk1()
     assertNotNil(app1, "bundle returns App instance")
-    assertEqual(app1.Version, "0.2.0", "App.Version is 0.2.0")
+    assertEqual(app1.Version, "0.3.0", "App.Version is 0.3.0")
     assertEqual(app1.State, "running", "App #1 is running")
     assertNotNil(app1.Constants, "App.Constants exposed")
     assertNotNil(app1.Scanner, "App.Scanner exposed")
     assertNotNil(app1.Bridge, "App.Bridge exposed")
+    assertNotNil(app1.SkillScheduler, "App.SkillScheduler exposed")
+    assertNotNil(app1.UnitController, "App.UnitController exposed")
     assertEqual(ctx.genv.__SKIBI_DEFENSE_INSTANCE, app1, "App #1 mounted on getgenv()")
 
     -- Start sniffer on App #1 and attach connection/loop
