@@ -1,79 +1,74 @@
-Round: #2
+Round: #3
 
-# Round #2 任务单：《Skibi Defense》战场状态感知器与双通道交互桥接层
+# Round #3 任务单：多维精细化技能调度引擎与可操控单位自动战斗 AI
 
-> **Round #1 验收结论：通过（PASS）**  
-> 核心 4 模块、确定性打包器 `tools/bundle.py` 与 9 组 Lua 5.1 离线单元测试均高质量达标。本轮进入游戏接入核心层开发。
+> **Round #2 验收结论：通过（PASS）**  
+> `constants.lua`、`state_scanner.lua`、`action_bridge.lua` 及 16/16 离线测试、打包确定性与 Hook 还原均完备达标。本轮进入项目最核心的两大战斗智能模块开发。
 
 ---
 
 ## 1. 背景与目标
-本轮（Round #2）聚焦于构建 **`src/game/` 游戏适配与桥接层**，将《Skibi Defense》的实时战场数据（波次、大数金钱、基地血量、友方单位/可控单位、普通怪与特殊飞行/护盾 Boss）转化为干净的结构化快照与事件流，并实现**「Remote 优先 + 原生快捷键/UI 点击自动回退」**的双通道交互执行器与轻量 Remote 嗅探器，为 Round #3 的技能调度引擎和可控单位自动战斗提供统一接口。
+本轮（Round #3）实现《Skibi Defense》最具实战价值的两大核心业务模块：
+1. **精细化技能调度引擎（`src/modules/skill_scheduler.lua`）**：支持按指定波次/波次区间/波内延迟、Boss 出现/血量/护盾/进射程、战线危急、冷却循环等多维条件自由组合触发主动技能，并支持同类控制技能（如多台 *Ultimate Clockman* 时停、*Clock Girl* 减速）**防顶替链式错峰接力（Chain Stagger）**。
+2. **可操控单位自动战斗 AI（`src/modules/unit_controller.lua`）**：针对 *G-Toilet 5.0*、*Upgraded DJ Toilet Mech*、*Upgraded Colossal TV Guy*、*Upgraded Speaker Mech* 等可操控单位，实现智能上下机接管、多策略索敌（含 AOE 聚怪点与飞行 Boss 优先）、增益圈防脱节锚点走位、窄扇形角（`15°`/`35°`）对准门控、多技能优先级连招（含「大招留给 Boss」）以及**为建造/升级临时让行的无感挂起恢复机制**。
 
 ---
 
 ## 2. 任务列表（Tasks）
 
-1. **游戏特征库与常量字典（`src/game/constants.lua`）**
-   - **PlaceIds**：整合《Skibi Defense》已知 PlaceId（含 `14279693118`、`15444929588`、`15860930970` 等），供 `src/init.lua` 直接引用。
-   - **原生键位与目标优先级枚举**：
-     - 选塔栏快捷键：`1`–`9`, `0`（槽位 1–10）；操作键：`E`（升级）、`X`（出售）、`Q`（循环切换目标优先级）、`R`（放置旋转）、`Z`（暂停）。
-     - 目标优先级标准循环序：`{"First", "Last", "Strongest", "Weakest", "Closest"}`（提供大小写不敏感归一化函数与计算从 `current` 切到 `target` 所需按 `Q` 次数的辅助函数）。
-   - **Boss 特征库（`BossCatalog`）与启发式规则**：
-     - 收录《Skibi Defense》典型 Boss 元数据（如 `Scientist Boss Toilet` [飞行/离轨全图游走/眩晕塔]、`A Familiar Face` [高护盾/无视抗性眩晕激光]、`G-Toilet` / `G-Man`、`Astro Juggernaut` / `CORRUPTED JUGGERNAUT`、`Upgraded Controlled Speaker Titan`、`Jeffrey`、`Corrupted` 等）。
-     - 定义通用判定配置：Boss 关键词匹配列表、默认 Boss 最小最大血量阈值（`defaultBossHpThreshold`，如 `50000000`）、飞行高度判定阈值。
-   - **重点单位与可控单位特征库（`UnitCatalog`）**：
-     - 收录典型**可操控单位（Controllable Units）**元数据及已知技能射程/冷却/扇形角参考值（如 `Upgraded DJ Toilet Mech`、`G-Toilet 5.0` [Core 999m/100s, Heavy Punch 35°/25s, Combo 15°/10s, Laser 0.4s]、`Upgraded Colossal TV Guy` / `Astro Upgraded Titan TV Man`、`Upgraded Speaker Mech` 等）。
-     - 收录典型**主动技能/控制/经济单位**分类标签（如 `Ultimate Clockman` -> `chainGroup = "timestop"`、`Clock Girl` -> `chainGroup = "slow"`、`Dancing Camera` / `Timer Clockman` -> `role = "economy"`、`DJ Woman` / `Secret Agent` -> `role = "support"`）。
-   - **实例树与 Remote 候选路径表**：集中管理 `Workspace` 友方塔容器名候选（`Towers`/`Units`/`PlacedTowers`）、敌人容器名候选（`Enemies`/`Mobs`/`Toilets`）、HUD 路径候选及 `ReplicatedStorage` 常见 Remote 命名候选，便于游戏更新时一处调整。
+1. **多维精细化技能调度引擎（`src/modules/skill_scheduler.lua`）**
+   - **规则管理与配置同步**：
+     - 支持 `addRule(rule)`、`updateRule(id, patch)`、`removeRule(id)`、`setRuleEnabled(id, enabled)`、`getRules()`、`clearRules()`，并与 `Config` 的 `skillScheduler.rules` 保持兼容读写。
+     - 支持 `parseWaveSpec(spec)`：既支持数组 `{15, 20, 25}`，也支持人性化字符串表达式如 `"10, 15, 20-25, 30"` 解析为波次集合，便于后续 UI 快捷录入。
+   - **目标塔匹配与状态前置校验**：
+     - 支持按 `unitName`（大小写不敏感匹配友方塔名，或 `"*"` 通配己方所有带技能单位）、可选 `towerId`、可选 `minTowerLevel` 筛选候选友方塔。
+     - 自动跳过 `isStunned == true`（被 Boss 眩晕中）或处于本地/实例冷却未就绪的单位。
+   - **多维条件评估器（支持 `conditionLogic = "AND" | "OR"`，默认 `"AND"`，未配置项默认放行）**：
+     - **波次维度**：`waves`（集合/表达式）、`minWave`、`maxWave`、`everyNWaves`（每 N 波）、`waveDelaySec`（进入该波后延迟 X 秒才允许放，防开波怪未进场空放）、`oncePerWave`（每波限放一次）。
+     - **Boss 与战场维度**：
+       - `requireBoss`（场上存在存活 Boss）、`bossNames`（可选：指定 Boss 名关键词数组，如 `{"Scientist", "Familiar Face"}`）；
+       - `bossHpPercentMin` / `bossHpPercentMax`（Boss 血量百分比区间，避免残血空交长 CD 大招）、`requireBossShield`（Boss 当前拥有护盾 `shield > 0`）；
+       - `requireEnemyInRange`（布尔值 + 可选 `rangeOverride`：塔周围射程内必须有怪/Boss 才触发）；
+       - `minEnemyCount`（场上或射程内敌人数 `>= N`）；
+       - `emergencyBaseHpPercent`（基地血量百分比 `<= X%`）或 `minPathProgress`（场上最大怪物推进度 `>= X`，防漏怪紧急开技能）。
+   - **冷却账本与链式错峰防重叠（Chain Stagger）**：
+     - 维护每台塔每个技能槽位的本地冷却到期时间（结合规则 `cooldownSec`、塔实例 `abilities` 冷却态与 `Constants.UnitCatalog` 默认 CD）。
+     - **控制链互斥锁**：对于配置了 `chainGroup`（或从 `Constants.UnitCatalog` 继承了 `"timestop"` / `"slow"`）且启用错峰的技能，记录该组控制结束时间 `chainLocks[group] = now + chainDurationSec - chainBufferSec`。同一链组激活期间，其余同组塔自动排队等待锁释放后再接力触发，杜绝双时停重叠浪费。
+   - **内置开箱即用预设模板**：提供 `SkillScheduler.getPresetTemplates()` 返回至少 4 套实用规则模板（如：`Boss 进射程自动爆发`、`Ultimate Clockman 时停链无缝接力`、`高压波次(20/25/30波延迟3s)自动开大`、`基地危急/快漏怪紧急控制`）。
+   - **事件反馈**：既按 `tickInterval` 周期评估，也监听 `"game:wave_changed"` 与 `"game:boss_spawned"` 做即时响应评估；每次成功释放派发 `"scheduler:skill_cast"` 事件。
 
-2. **战场实时状态感知器（`src/game/state_scanner.lua`）**
-   - **大数缩写解析器 `parseNumberText(raw)`**：精准解析《Skibi Defense》局内常见数值文本（如 `"$1,250"`、`"$1.5M"`、`"$3.25B"`、`"205K"`、`"Wave 15/30"`、纯数字等；支持 `K`/`M`/`B`/`T` 后缀与正负号，非法文本安全返回 `nil`）。
-   - **结构化快照扫描 `scan()` / `getSnapshot()`**：
-     - 对局信息：`inMatch`、`wave`、`maxWave`、`waveElapsed`（本波已持续秒数，基于波次切换时间自动计时）、`cash`、`credits`、`baseHp`、`maxBaseHp`、`towerCount`、`maxTowers`、`gameSpeed`、`isPaused`、`matchResult`（`"ongoing"` | `"victory"` | `"defeat"`）。
-     - 友方塔列表 `towers`：`{ id, name, owner, isOwnedByLocal, position, level, maxLevel, upgradeCost, sellValue, targetPriority, isControllable, isControlled, isStunned, chainGroup, role, abilities, instance }`（同时通过 `UnitCatalog` 与实例 Attribute/子节点动态判定 `isControllable`、`isControlled`、`isStunned`）。
-     - 敌方列表 `enemies` 与 `activeBosses`：`{ id, name, position, hp, maxHp, shield, isBoss, isFlying, speed, pathProgress, distanceToBase, instance }`。
-   - **空间与战术查询 API**：
-     - `getMyTowers(filterFn)`、`getControllableTowers()`、`getControlledTower()`
-     - `getEnemiesInRange(originPos, range, forwardDir, coneAngleDeg)`：支持纯球形距离过滤，以及传入朝向向量与扇形全角（如 `15` 度或 `35` 度）时做点积锥角过滤（供可控单位技能精准判定）。
-     - `getMapAnchor()`：提取当前地图参考原点（CFrame/Position），供后续宏系统做相对坐标换算。
-   - **状态差分事件派发（通过 `EventBus`，仅在状态真正变化时触发，防刷屏）**：
-     - `"game:wave_changed"` (`{ oldWave, newWave, timestamp }`)
-     - `"game:boss_spawned"` (`{ boss, wave }`) / `"game:boss_defeated"` (`{ bossId, name, wave }`)
-     - `"game:control_changed"` (`{ previousId, currentTower }`)
-     - `"game:tower_stunned"` (`{ tower }`)
-     - `"game:match_ended"` (`{ result, wave }`)
+2. **可操控单位自动战斗 AI（`src/modules/unit_controller.lua`）**
+   - **三种接管生命周期模式（`pilotMode`）**：
+     - `"auto"`：对局中发现己方可控单位且场上有敌人时自动进入操控态，无怪或对局结束可选保持/退出；
+     - `"boss_only"`：平时不占用操控态（不干扰常规选塔/放塔），一旦检测到存活 Boss 立即自动调用 `Bridge:enterUnitControl` 上机作战，Boss 全部击败后自动 `Bridge:exitUnitControl` 安全下机；
+     - `"manual_assist"`：不自动进出操控态，仅当 `Scanner:getControlledTower()` 检测到玩家已手动进入操控时接管瞄准与连招。
+   - **无感让行挂起接口（供宏引擎与手动操作协同）**：
+     - 实现 `suspendControl(durationSec)` 与 `withControlSuspended(fn)`：若当前正处于自动操控态，先安全退出操控 -> 执行外部动作 `fn()`（如后续 Round #4 自动放塔/升级/卖塔） -> 结束后按当前战况平滑恢复操控，彻底规避操控机甲时无法操作普通塔的限制。
+   - **多策略智能索敌与目标粘滞（Target Acquisition & Stickiness）**：
+     - 支持 `targetPriority` / `targetMode`：`"boss_first"`（Boss > 飞行怪 > 进度最前）、`"flying_first"`（优先打击 *Scientist Boss Toilet* 等空中目标）、`"strongest"`（最高 `hp + shield`）、`"closest_to_base"` / `"first"`（防漏怪）、`"nearest"`（最近目标）、`"cluster_aoe"`（计算给定爆炸半径 `aoeRadius` 内覆盖敌人数最多的聚怪核心目标）。
+     - 实现目标粘滞（Stickiness）：当前锁定目标仍存活且在合理射程内时保持锁定（除非出现更高优先级的 Boss），防止目标高频跳变导致窄角技能打偏。
+   - **增益圈锚点走位与扇形攻击角门控（Leash Positioning & Cone Gate）**：
+     - 支持站位模式 `movementMode`：
+       - `"stationary"`：原地只转向瞄准目标，绝不乱跑脱离 *DJ Woman* / *Clock* 辅助塔 Buff 圈（默认推荐）；
+       - `"leash_chase"`：在不超过锚点最大活动半径 `leashRadius`（默认以该塔初始放置点为圆心）的前提下追击或微调至最佳射程；
+       - `"kite"`：对过近敌人保持最小安全距离 `keepMinDistance`。
+     - **窄锥角对准门控**：针对带扇形角限制的技能（如 `G-Toilet 5.0` 的 `Combo [15°]`、`Heavy Punch [35°]`，从 `Constants.UnitCatalog` 或自定义配置读取 `range` 与 `coneAngle`），先通过 `Bridge:driveControlledUnit` 更新朝向向量；仅当目标处于技能射程内且当前机甲朝向与目标方向夹角满足 `coneAngle` 时才按下该技能，否则只转向与释放全向/宽角技能，确保大招命中率。
+   - **多技能优先级连招与大招保留（Combo Rotation）**：
+     - 自动读取可控单位技能列表（按伤害/优先级排序）并独立追踪各槽位 CD。
+     - 支持 `saveUltForBoss` 开关（默认冷却 `>= ultCooldownThreshold` 如 `60s` 的终极技能如 `Core` 在普通小怪波保留不用，遇到 Boss 立即倾泻全部火力）。
+     - 当受控单位处于 `isStunned` 状态时自动暂停驱动指令，待眩晕解除立即恢复。
+     - 派发语义事件：`"controller:pilot_changed"`、`"controller:target_locked"`、`"controller:skill_used"`。
 
-3. **双通道游戏交互桥接层与轻量嗅探器（`src/game/action_bridge.lua`）**
-   - **通道自动探测与自定义绑定**：
-     - 自动在 `ReplicatedStorage` 中按候选名探测 RemoteEvent / RemoteFunction，同时提供 `bindRemote(actionName, remoteInstanceOrPath, argBuilderFn)` 允许用户或后续配置直接覆盖绑定。
-     - 当对应动作无可用 Remote 或调用返回失败时，自动降级至键盘/UI 模拟通道（封装 `Env` 探测到的 `VirtualInputManager` 按键、鼠标点击与 `firesignal` 按钮触发）。
-   - **动作节流器（Rate Limiter）**：内置最小动作间隔保护（可配置，如默认 `0.08s`），防止高频发包导致服务器丢包或踢出。
-   - **核心动作 API（统一返回 `ok, dataOrErr`）**：
-     - `placeTower(slotIndexOrUnitName, worldPosition, rotationStep)`
-     - `upgradeTower(towerOrId)`
-     - `sellTower(towerOrId)`
-     - `setTargetPriority(towerOrId, targetPriority)`（快捷键回退模式下，结合 `Constants` 优先级循环序自动按对应次数的 `Q`）
-     - `useAbility(towerOrId, abilityNameOrIndex, extraTarget)`
-     - `enterUnitControl(towerOrId)` / `exitUnitControl(towerOrId)`：**必须包含操控态安全守卫（Control State Guard）**——若当前已在操控另一台单位，先安全退出再进入新单位；退出后校验状态，针对《Skibi Defense》偶发的退出操控卡选塔问题提供兜底取消选中/重置信号。
-     - `driveControlledUnit(towerOrId, opts)`：支持朝目标点转向/移动与触发可控单位技能槽位（按键或 Remote）。
-     - 对局控制：`skipWave()`、`setGameSpeed(speed)`、`voteMap(mapName)`、`voteDifficulty(difficulty)`、`replayMatch()`、`returnToLobby()`。
-   - **轻量 Remote 嗅探器（Remote Sniffer Lite）**：
-     - 提供 `startSniffer(maxLogs)`、`stopSniffer()`、`getSnifferLogs()`、`clearSnifferLogs()`。
-     - 当 `Env.Capabilities.hookmetamethod` 为真时拦截记录最近 N 条（默认 100 条）发往服务端 Remote 的名称、完整路径与安全序列化后的参数摘要；环境不支持时优雅返回 `false, "hookmetamethod not supported"`；在 `stopSniffer()` 或 `destroy()` 时**必须完整还原原始 metamethod**。
-
-4. **入口组装、配置更新与离线单元测试**
-   - 更新 `src/core/config.lua`：在不破坏已有键的前提下，为 `DEFAULT_SCHEMA` 补充合理的扫描与桥接子配置（如 `scanner = { interval = 0.25, bossHpThreshold = 50000000 }`、`bridge = { actionCooldown = 0.08, preferRemote = true, customRemotes = {} }`）。
-   - 更新 `src/init.lua`：`App.Version = "0.2.0"`，引用 `Constants.SupportedPlaceIds`，初始化 `app.Constants`、`app.Scanner`、`app.Bridge`；`app:start()` 启动托管在 `EventBus` 上的定时扫描循环，`app:unload()` 确保扫描循环与嗅探器完全停止并清理。
-   - 更新 `tests/mock_roblox.lua` 与 `tests/run_tests.lua`：
-     - 在离线 Mock 中补充轻量 `Vector3` / `CFrame`（位置、距离、`Unit`、`Dot`）、模拟 `Workspace`（含 Towers/Enemies 实例及 Attributes/数值子节点）、`ReplicatedStorage` Remotes、`PlayerGui` HUD 文本、`VirtualInputManager` 按键记录及模拟 `hookmetamethod`。
-     - 新增测试覆盖：
-       1. `parseNumberText` 各类货币/大数缩写（`K`/`M`/`B`/`T`、逗号、波次格式）边界测试；
-       2. `StateScanner` 战场快照提取、Boss 多维识别（名字库 + 血量阈值 + 飞行标记）、波次/Boss 差分事件去重触发；
-       3. `getEnemiesInRange` 球形距离与扇形攻击锥角（`15°`/`35°`）几何过滤准确性；
-       4. `ActionBridge` 的 Remote 通道调用、无 Remote 时回退 `VirtualInputManager`（含 `Q` 键精确步数切换目标优先级）、动作节流冷却与可控单位切换安全守卫；
-       5. Remote Sniffer 捕获记录与 `unload()` 时 metamethod 干净还原；
-       6. 重新运行 `python3 tools/bundle.py` 构建最新 `dist/skibi_defense.lua` 并通过单文件集成测试。
+3. **配置扩展、入口集成与离线测试套件**
+   - 更新 `src/core/config.lua`：在保留 `unitControl` 与 `skillScheduler` 原有全部默认键的基础上，补充新增配置项默认值（如 `pilotMode = "boss_only"`、`movementMode = "stationary"`、`leashRadius = 80`、`aoeRadius = 120`、`saveUltForBoss = true`、`ultCooldownThreshold = 60`、`chainBufferSec = 0.3` 等）。
+   - 更新 `src/init.lua`：升级 `App.Version = "0.3.0"`，实例化并挂载 `App.SkillScheduler` 与 `App.UnitController`；在 `App:start()` 中启动对应托管任务与事件监听，`App:unload()` 时若处于脚本自动操控态则妥善退出清理。
+   - 更新 `tests/run_tests.lua`（必要时小幅扩展 `tests/mock_roblox.lua`）：
+     1. 波次表达式解析（`"10, 15, 20-25"`）、`waveDelaySec` 与 `oncePerWave` 约束测试；
+     2. Boss 多条件组合（Boss 在场 + 血量区间 + 护盾 + 射程内检测）与基地残血紧急触发测试；
+     3. `chainGroup`（双 *Ultimate Clockman* 时停链防重叠接力）与塔被眩晕 `isStunned` 跳过释放测试；
+     4. 可控单位 `boss_only` 自动上下机闭环与 `withControlSuspended` 让行操作后自动恢复操控测试；
+     5. 可控单位 `cluster_aoe` / `flying_first` / `boss_first` 索敌、窄锥角（`15°`）先对准后释放门控、以及 `saveUltForBoss` 大招保留逻辑测试；
+     6. `v0.3.0` 单文件 `dist/skibi_defense.lua` 确定性打包与热重载卸载集成测试。
 
 ---
 
@@ -82,9 +77,9 @@ Round: #2
 - `README.md`
 - `src/init.lua`
 - `src/core/config.lua`
-- `src/game/constants.lua`
-- `src/game/state_scanner.lua`
-- `src/game/action_bridge.lua`
+- `src/game/constants.lua`（如需微调补充可控单位/技能默认元数据）
+- `src/modules/skill_scheduler.lua`
+- `src/modules/unit_controller.lua`
 - `tests/mock_roblox.lua`
 - `tests/run_tests.lua`
 - `dist/skibi_defense.lua`
@@ -94,15 +89,14 @@ Round: #2
 
 ## 4. 硬约束（Hard Constraints）
 1. **绝对禁止触碰 `.mcp-trash/` 目录**。
-2. **严格保持 Lua 5.1 + Roblox Luau 双兼容语法**（严禁使用 `+=`、`continue` 或内联类型标注 `: Type`，所有代码必须能通过 `luac -p` 与 `lua5.1 tests/run_tests.lua`）。
-3. **Hook 安全还原原则**：`action_bridge.lua` 中的嗅探器若使用了 `hookmetamethod`，必须在 `stopSniffer()` / `App:unload()` 时 100% 恢复原函数指针，严禁多次热重载叠加多层 Hook 包装。
-4. **确定性重新打包**：源码修改完成后必须运行 `python3 tools/bundle.py` 刷新 `dist/skibi_defense.lua` 并确认 `--check` 通过。
-5. **完工报告要求**：完成后覆写 `.handoff/report.md`，顶部第一行标注 `Round: #2`，附变更摘要、构建与单元测试实测输出，随后 `git commit` + `git push`。
+2. **严格保持 Lua 5.1 + Roblox Luau 双兼容语法**（严禁使用 `+=`、`continue` 或内联类型标注 `: Type`，所有源码与打包产物必须通过 `luac -p` 与 `lua5.1 tests/run_tests.lua`）。
+3. **非阻塞调度原则**：`skill_scheduler` 与 `unit_controller` 的单次 `tick()` 必须是无阻塞状态机（严禁在 `tick` 内长时间 `wait` 卡死主扫描或其他规则评估；波次延迟与链式等待一律采用时间戳比较实现）。
+4. **确定性打包与报告**：完成后运行 `python3 tools/bundle.py` 更新 `dist/skibi_defense.lua`，覆写 `.handoff/report.md`（首行标注 `Round: #3`），提交并推送至 GitHub `main` 分支。
 
 ---
 
 ## 5. 验收标准（`done_when`）
-- [ ] `src/game/constants.lua`、`state_scanner.lua`、`action_bridge.lua` 实现完整，并与 `src/init.lua`（`v0.2.0`）及 `src/core/config.lua` 无缝集成。
-- [ ] `luac -p` 语法校验零报错，`python3 tools/bundle.py --check` 及重新打包生成的 `dist/skibi_defense.lua` 确定性一致。
-- [ ] `lua5.1 tests/run_tests.lua` 全部历史用例与 Round #2 新增用例 100% 通过。
-- [ ] `.handoff/report.md` 顶部标注 `Round: #2` 并推送至 GitHub `main` 分支，仓库工作区干净且未触碰 `.mcp-trash/`。
+- [ ] `src/modules/skill_scheduler.lua` 与 `src/modules/unit_controller.lua` 功能完整，无阻塞式等待，已挂载至 `App.SkillScheduler` 与 `App.UnitController`（`v0.3.0`）。
+- [ ] `luac -p` 语法检查零错误，`python3 tools/bundle.py --check` 通过且连续构建 SHA-256 一致。
+- [ ] `lua5.1 tests/run_tests.lua` 包含全部历史用例与本轮新增的技能调度、时停链错峰、可控单位上下机/让行/锥角连招用例，且 100% 通过。
+- [ ] `.handoff/report.md` 首行标注 `Round: #3` 并已推送至 `origin/main`，未触碰 `.mcp-trash/`。
