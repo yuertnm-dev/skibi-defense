@@ -1,0 +1,183 @@
+--- Skibi Defense Automation Suite - Entrypoint & Hot-Reload Bootstrapper.
+--- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+local Env = Import("core/env")
+local Logger = Import("core/logger")
+local EventBus = Import("core/event_bus")
+local Config = Import("core/config")
+
+local App = {}
+App.__index = App
+
+App.Name = "SkibiDefense"
+App.Version = "0.1.0"
+
+--- Known Skibi Defense PlaceIds (Lobby / Match sub-places can be extended here).
+--- PlaceId 0 represents offline / Roblox Studio testing environments.
+App.SupportedPlaceIds = {
+    [15444929588] = "Skibi Defense Lobby",
+    [15860930970] = "Skibi Defense Match",
+}
+
+--- Checks whether a PlaceId is allowed under current options.
+--- @param placeId number
+--- @param opts table|nil { devMode, strictPlaceCheck }
+--- @return boolean, string
+function App.checkPlaceId(placeId, opts)
+    opts = opts or {}
+    if opts.devMode then
+        return true, "Dev mode enabled (PlaceId check bypassed)"
+    end
+    if App.SupportedPlaceIds[placeId] ~= nil then
+        return true, App.SupportedPlaceIds[placeId]
+    end
+    if placeId == 0 then
+        return true, "Offline / Studio environment (PlaceId 0)"
+    end
+    if opts.strictPlaceCheck then
+        return false, "Unsupported PlaceId: " .. tostring(placeId)
+    end
+    return true, "Unrecognized PlaceId " .. tostring(placeId) .. " (continuing in compatible mode)"
+end
+
+--- Creates a new App instance (unloading any previous running instance first).
+--- @param opts table|nil { devMode, strictPlaceCheck, silent, logLevel, profile }
+--- @return table
+function App.bootstrap(opts)
+    local genv = Env.GetGlobalEnv()
+    local bootOpts = opts or genv.__SKIBI_DEFENSE_BOOT_OPTS or {}
+
+    -- Step 1: Anti-duplicate injection / Hot-reload cleanup
+    local previous = Env.GetInstance()
+    if type(previous) == "table" and type(previous.unload) == "function" then
+        pcall(function()
+            previous:unload()
+        end)
+    end
+
+    -- Step 2: Re-probe environment capabilities
+    Env.ProbeCapabilities()
+
+    -- Step 3: Initialize Logger
+    local logger = Logger.new({
+        minLevel = bootOpts.logLevel or "INFO",
+        maxEntries = bootOpts.maxLogEntries or 200,
+        silent = bootOpts.silent == true,
+    })
+
+    if Env.FS.isFallback and Env.FS.fallbackWarning then
+        logger:warn("Env", Env.FS.fallbackWarning)
+    end
+
+    -- Step 4: Initialize EventBus & Janitor
+    local eventBus = EventBus.new(logger)
+
+    -- Step 5: Initialize Config & Load Profile
+    local config = Config.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+    })
+
+    local initialProfile = bootOpts.profile or Config.DEFAULT_PROFILE
+    config:loadProfile(initialProfile)
+
+    -- Sync logger level with config unless overridden by bootOpts
+    if not bootOpts.logLevel then
+        local cfgLevel = config:get("general.logLevel", "INFO")
+        logger:setLevel(cfgLevel)
+    end
+
+    -- Keep logger level synced when user updates general.logLevel
+    eventBus:on("config:changed", function(evt)
+        if evt and evt.path == "general.logLevel" and evt.newValue then
+            logger:setLevel(evt.newValue)
+        end
+    end)
+
+    local devMode = bootOpts.devMode == true or genv.__SKIBI_DEFENSE_DEV == true or config:get("general.debugMode", false)
+    local placeId = Env.GetPlaceId()
+
+    local self = setmetatable({
+        Name = App.Name,
+        Version = App.Version,
+        PlaceId = placeId,
+        DevMode = devMode,
+        StrictPlaceCheck = bootOpts.strictPlaceCheck == true,
+        State = "initialized",
+        Env = Env,
+        Logger = logger,
+        EventBus = eventBus,
+        Config = config,
+    }, App)
+
+    Env.SetInstance(self)
+    return self
+end
+
+--- Starts the App instance after validating PlaceId.
+--- @return boolean, string|nil
+function App:start()
+    if self.State == "running" then
+        return true, nil
+    end
+    if self.State == "unloaded" then
+        return false, "Cannot start an unloaded App instance"
+    end
+
+    local allowed, reason = App.checkPlaceId(self.PlaceId, {
+        devMode = self.DevMode,
+        strictPlaceCheck = self.StrictPlaceCheck,
+    })
+    if not allowed then
+        self.Logger:error("Init", "Startup aborted: %s", reason)
+        self:unload()
+        return false, reason
+    end
+
+    self.State = "running"
+    self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
+    self.EventBus:emit("app:started", {
+        version = self.Version,
+        placeId = self.PlaceId,
+    })
+    return true, nil
+end
+
+--- Cleanly unloads the App instance, disconnecting all connections and stopping all tasks.
+function App:unload()
+    if self.State == "unloaded" then
+        return
+    end
+    self.State = "unloaded"
+
+    if self.Logger then
+        self.Logger:info("Init", "Unloading %s v%s...", self.Name, self.Version)
+    end
+
+    if self.EventBus and not self.EventBus:isDestroyed() then
+        self.EventBus:emit("app:unloading", { version = self.Version })
+    end
+
+    if self.Config and self.Config:get("general.autoSave", true) then
+        pcall(function()
+            self.Config:saveProfile()
+        end)
+    end
+
+    if self.EventBus then
+        self.EventBus:destroy()
+    end
+
+    if self.Logger then
+        self.Logger:clearSubscribers()
+    end
+
+    Env.ClearInstance(self)
+end
+
+-- Auto-bootstrap and start when executed as the entrypoint
+local instance = App.bootstrap()
+instance:start()
+
+return instance
