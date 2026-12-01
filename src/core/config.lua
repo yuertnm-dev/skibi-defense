@@ -56,6 +56,15 @@ Config.DEFAULT_SCHEMA = {
             y = 80,
         },
     },
+    scanner = {
+        interval = 0.25,
+        bossHpThreshold = 50000000,
+    },
+    bridge = {
+        actionCooldown = 0.08,
+        preferRemote = true,
+        customRemotes = {},
+    },
 }
 
 --------------------------------------------------------------------------------

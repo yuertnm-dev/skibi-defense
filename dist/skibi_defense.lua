@@ -2,10 +2,10 @@
     Skibi Defense Automation Suite (Bundled Single-File Distribution)
     AUTO-GENERATED FILE - DO NOT EDIT DIRECTLY.
     Edit modular sources under src/ and rebuild with: python3 tools/bundle.py
-    Version: 0.1.0
+    Version: 0.2.0
     Entry: init
-    Modules: 5
-    Source-SHA256: c669037ef803
+    Modules: 8
+    Source-SHA256: b4ad9178bd57
 ]]--
 
 local function __SKIBI_DEFENSE_BUNDLE__()
@@ -108,6 +108,15 @@ local function __SKIBI_DEFENSE_BUNDLE__()
                     x = 80,
                     y = 80,
                 },
+            },
+            scanner = {
+                interval = 0.25,
+                bossHpThreshold = 50000000,
+            },
+            bridge = {
+                actionCooldown = 0.08,
+                preferRemote = true,
+                customRemotes = {},
             },
         }
 
@@ -2069,6 +2078,2228 @@ local function __SKIBI_DEFENSE_BUNDLE__()
         return Logger
     end
 
+    -- Module: game/action_bridge
+    __MODULES["game/action_bridge"] = function(Import)
+        --- Dual-channel game action bridge (Remote-first + Input/UI fallback) & Remote Sniffer Lite.
+        --- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+        local Env = Import("core/env")
+        local Constants = Import("game/constants")
+
+        local ActionBridge = {}
+        ActionBridge.__index = ActionBridge
+
+        local unpackFn = table.unpack or unpack
+
+        --------------------------------------------------------------------------------
+        -- Internal Safe Helpers
+        --------------------------------------------------------------------------------
+
+        local function safeGetProperty(inst, prop)
+            if inst == nil then
+                return nil
+            end
+            local ok, val = pcall(function()
+                return inst[prop]
+            end)
+            if ok then
+                return val
+            end
+            return nil
+        end
+
+        local function safeFindChild(parent, name)
+            if parent == nil or type(name) ~= "string" then
+                return nil
+            end
+            local ok, child = pcall(function()
+                return parent:FindFirstChild(name)
+            end)
+            if ok then
+                return child
+            end
+            return nil
+        end
+
+        local function safeGetDescendants(inst)
+            if inst == nil then
+                return {}
+            end
+            local ok, list = pcall(function()
+                if type(inst.GetDescendants) == "function" then
+                    return inst:GetDescendants()
+                end
+                return inst:GetChildren()
+            end)
+            if ok and type(list) == "table" then
+                return list
+            end
+            return {}
+        end
+
+        local function resolvePath(root, pathStr)
+            if root == nil or type(pathStr) ~= "string" or pathStr == "" then
+                return nil
+            end
+            local current = root
+            for seg in pathStr:gsub("\\", "/"):gsub("%.", "/"):gmatch("[^/]+") do
+                current = safeFindChild(current, seg)
+                if current == nil then
+                    return nil
+                end
+            end
+            return current
+        end
+
+        local function isRemoteEvent(inst)
+            if inst == nil then
+                return false
+            end
+            local cls = safeGetProperty(inst, "ClassName")
+            if cls == "RemoteEvent" then
+                return true
+            end
+            return type(safeGetProperty(inst, "FireServer")) == "function"
+        end
+
+        local function isRemoteFunction(inst)
+            if inst == nil then
+                return false
+            end
+            local cls = safeGetProperty(inst, "ClassName")
+            if cls == "RemoteFunction" then
+                return true
+            end
+            return type(safeGetProperty(inst, "InvokeServer")) == "function"
+        end
+
+        local function invokeRemote(remote, ...)
+            if isRemoteEvent(remote) then
+                local args = { n = select("#", ...), ... }
+                local ok, err = pcall(function()
+                    remote:FireServer(unpackFn(args, 1, args.n))
+                end)
+                if not ok then
+                    return false, tostring(err)
+                end
+                return true, { channel = "remote_event" }
+            elseif isRemoteFunction(remote) then
+                local args = { n = select("#", ...), ... }
+                local ok, res = pcall(function()
+                    return remote:InvokeServer(unpackFn(args, 1, args.n))
+                end)
+                if not ok then
+                    return false, tostring(res)
+                end
+                if res == false then
+                    return false, "RemoteFunction returned false"
+                end
+                return true, { channel = "remote_function", result = res }
+            end
+            return false, "Invalid remote instance"
+        end
+
+        local function resolveKeyCode(keyName)
+            if type(Enum) == "table" or type(Enum) == "userdata" then
+                local ok, kc = pcall(function()
+                    return Enum.KeyCode[keyName]
+                end)
+                if ok and kc ~= nil then
+                    return kc
+                end
+            end
+            return keyName
+        end
+
+        local function summarizeArg(val, depth)
+            depth = depth or 0
+            local t = type(val)
+            if t == "nil" or t == "boolean" or t == "number" then
+                return val
+            elseif t == "string" then
+                if #val > 120 then
+                    return val:sub(1, 120) .. "..."
+                end
+                return val
+            elseif t == "table" then
+                if depth >= 2 then
+                    return "{...}"
+                end
+                local out = {}
+                local count = 0
+                for k, v in pairs(val) do
+                    count = count + 1
+                    if count > 12 then
+                        out["__truncated"] = true
+                        break
+                    end
+                    out[tostring(k)] = summarizeArg(v, depth + 1)
+                end
+                return out
+            else
+                local okName, fullName = pcall(function()
+                    if type(val.GetFullName) == "function" then
+                        return val:GetFullName()
+                    end
+                    return tostring(val)
+                end)
+                return okName and fullName or tostring(val)
+            end
+        end
+
+        --------------------------------------------------------------------------------
+        -- ActionBridge Constructor
+        --------------------------------------------------------------------------------
+
+        --- Creates a new ActionBridge instance.
+        --- @param deps table|nil { env, logger, eventBus, config, constants, scanner, clock }
+        --- @return table
+        function ActionBridge.new(deps)
+            deps = deps or {}
+            local self = setmetatable({
+                _env = deps.env or Env,
+                _logger = deps.logger,
+                _eventBus = deps.eventBus,
+                _config = deps.config,
+                _constants = deps.constants or Constants,
+                _scanner = deps.scanner,
+                _clock = deps.clock or os.clock,
+                _remotes = {},
+                _lastActionAt = -999,
+                _cooldownOverride = nil,
+                _activeControlledId = nil,
+                _activeControlledRef = nil,
+                _snifferActive = false,
+                _snifferLogs = {},
+                _snifferMaxLogs = 100,
+                _origNamecall = nil,
+            }, ActionBridge)
+
+            self:discoverRemotes()
+
+            if self._config then
+                local customRemotes = self._config:get("bridge.customRemotes")
+                if type(customRemotes) == "table" then
+                    for actionName, remotePath in pairs(customRemotes) do
+                        if type(remotePath) == "string" and remotePath ~= "" then
+                            self:bindRemote(actionName, remotePath)
+                        end
+                    end
+                end
+            end
+
+            return self
+        end
+
+        --------------------------------------------------------------------------------
+        -- Remote Discovery, Custom Binding & Throttle
+        --------------------------------------------------------------------------------
+
+        function ActionBridge:discoverRemotes()
+            local rs = self._env.GetService("ReplicatedStorage")
+            if not rs then
+                return 0
+            end
+
+            local byLowerName = {}
+            local descendants = safeGetDescendants(rs)
+            for i = 1, #descendants do
+                local inst = descendants[i]
+                if isRemoteEvent(inst) or isRemoteFunction(inst) then
+                    local name = safeGetProperty(inst, "Name")
+                    if type(name) == "string" then
+                        local lower = string.lower(name)
+                        if not byLowerName[lower] then
+                            byLowerName[lower] = inst
+                        end
+                    end
+                end
+            end
+
+            local count = 0
+            local candidatesMap = self._constants.Paths.RemoteCandidates
+            for actionName, candidateNames in pairs(candidatesMap) do
+                local existing = self._remotes[actionName]
+                if not (existing and existing.custom) then
+                    for i = 1, #candidateNames do
+                        local found = byLowerName[string.lower(candidateNames[i])]
+                        if found then
+                            self._remotes[actionName] = {
+                                remote = found,
+                                argBuilder = nil,
+                                custom = false,
+                            }
+                            count = count + 1
+                            break
+                        end
+                    end
+                end
+            end
+
+            return count
+        end
+
+        function ActionBridge:bindRemote(actionName, remoteOrPath, argBuilderFn)
+            if type(actionName) ~= "string" or actionName == "" then
+                return false, "actionName must be a non-empty string"
+            end
+            local remote = remoteOrPath
+            if type(remoteOrPath) == "string" then
+                local rs = self._env.GetService("ReplicatedStorage")
+                remote = resolvePath(rs, remoteOrPath)
+            end
+            if not (isRemoteEvent(remote) or isRemoteFunction(remote)) then
+                return false, "Target is not a valid RemoteEvent or RemoteFunction"
+            end
+            self._remotes[actionName] = {
+                remote = remote,
+                argBuilder = argBuilderFn,
+                custom = true,
+            }
+            return true, nil
+        end
+
+        function ActionBridge:unbindRemote(actionName)
+            self._remotes[actionName] = nil
+        end
+
+        function ActionBridge:getBoundRemote(actionName)
+            local entry = self._remotes[actionName]
+            return entry and entry.remote or nil
+        end
+
+        function ActionBridge:getActionCooldown()
+            if type(self._cooldownOverride) == "number" then
+                return self._cooldownOverride
+            end
+            if self._config then
+                local cd = self._config:get("bridge.actionCooldown")
+                if type(cd) == "number" and cd >= 0 then
+                    return cd
+                end
+            end
+            return 0.08
+        end
+
+        function ActionBridge:setActionCooldown(seconds)
+            self._cooldownOverride = seconds
+        end
+
+        function ActionBridge:_preferRemote()
+            if self._config then
+                return self._config:get("bridge.preferRemote", true) == true
+            end
+            return true
+        end
+
+        function ActionBridge:_checkThrottle(bypass)
+            if bypass then
+                return true, nil
+            end
+            local cd = self:getActionCooldown()
+            if cd <= 0 then
+                return true, nil
+            end
+            local now = self._clock()
+            local elapsed = now - self._lastActionAt
+            if elapsed < cd then
+                return false, string.format("Action throttled (%.3fs remaining)", cd - elapsed)
+            end
+            self._lastActionAt = now
+            return true, nil
+        end
+
+        function ActionBridge:_tryRemote(actionName, ...)
+            if not self:_preferRemote() then
+                return false, "Remote channel disabled by config"
+            end
+            local binding = self._remotes[actionName]
+            if not binding or not binding.remote then
+                return false, "No remote bound for " .. tostring(actionName)
+            end
+            if type(binding.argBuilder) == "function" then
+                local okBuild, builtArgs = pcall(function(...)
+                    return { binding.argBuilder(...) }
+                end, ...)
+                if not okBuild then
+                    return false, "argBuilder failed: " .. tostring(builtArgs)
+                end
+                return invokeRemote(binding.remote, unpackFn(builtArgs))
+            end
+            return invokeRemote(binding.remote, ...)
+        end
+
+        --------------------------------------------------------------------------------
+        -- Input & UI Fallback Helpers
+        --------------------------------------------------------------------------------
+
+        function ActionBridge:pressKey(keyName)
+            local vim = self._env.GetService("VirtualInputManager")
+            if not vim then
+                return false, "VirtualInputManager unavailable"
+            end
+            local keyCode = resolveKeyCode(keyName)
+            local ok, err = pcall(function()
+                vim:SendKeyEvent(true, keyCode, false, game)
+                vim:SendKeyEvent(false, keyCode, false, game)
+            end)
+            if not ok then
+                return false, tostring(err)
+            end
+            return true, { channel = "input_key", key = keyName }
+        end
+
+        function ActionBridge:clickScreen(x, y, button)
+            local vim = self._env.GetService("VirtualInputManager")
+            if not vim then
+                return false, "VirtualInputManager unavailable"
+            end
+            local btn = button or 0
+            local ok, err = pcall(function()
+                vim:SendMouseButtonEvent(x, y, btn, true, game, 0)
+                vim:SendMouseButtonEvent(x, y, btn, false, game, 0)
+            end)
+            if not ok then
+                return false, tostring(err)
+            end
+            return true, { channel = "input_click", x = x, y = y }
+        end
+
+        function ActionBridge:fireButton(guiButton)
+            if guiButton == nil then
+                return false, "guiButton is nil"
+            end
+            local genv = self._env.GetGlobalEnv()
+            local fsig = genv.firesignal or _G.firesignal
+            if type(fsig) == "function" then
+                local sig = safeGetProperty(guiButton, "MouseButton1Click")
+                if sig then
+                    local ok, err = pcall(fsig, sig)
+                    if ok then
+                        return true, { channel = "firesignal" }
+                    end
+                    return false, tostring(err)
+                end
+            end
+            local okAct, actErr = pcall(function()
+                if type(guiButton.Activate) == "function" then
+                    guiButton:Activate()
+                else
+                    error("No Activate method", 0)
+                end
+            end)
+            if okAct then
+                return true, { channel = "ui_activate" }
+            end
+            return false, tostring(actErr)
+        end
+
+        local function resolveTowerRef(self, towerOrId)
+            if type(towerOrId) == "table" then
+                return towerOrId, towerOrId.instance or towerOrId.id
+            end
+            if type(towerOrId) == "string" and self._scanner then
+                local snap = self._scanner:getSnapshot()
+                for i = 1, #snap.towers do
+                    if snap.towers[i].id == towerOrId or snap.towers[i].name == towerOrId then
+                        return snap.towers[i], snap.towers[i].instance or snap.towers[i].id
+                    end
+                end
+            end
+            return nil, towerOrId
+        end
+
+        --------------------------------------------------------------------------------
+        -- Core Game Action APIs
+        --------------------------------------------------------------------------------
+
+        function ActionBridge:placeTower(slotIndexOrUnitName, worldPosition, rotationStep, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local rot = type(rotationStep) == "number" and math.floor(rotationStep) or 0
+            local okR, dataR = self:_tryRemote("placeTower", slotIndexOrUnitName, worldPosition, rot)
+            if okR then
+                return true, dataR
+            end
+
+            local slotKey = nil
+            if type(slotIndexOrUnitName) == "number" then
+                slotKey = self._constants.Keybinds.TowerSlots[slotIndexOrUnitName]
+            end
+            if not slotKey then
+                return false, "Fallback placeTower requires numeric slot index 1-10 (remote error: " .. tostring(dataR) .. ")"
+            end
+
+            local okKey, keyErr = self:pressKey(slotKey)
+            if not okKey then
+                return false, keyErr
+            end
+            for _ = 1, (rot % 4) do
+                self:pressKey(self._constants.Keybinds.Rotate)
+            end
+            local cx = (type(worldPosition) == "table" and (worldPosition.x or worldPosition.X)) or 0
+            local cy = (type(worldPosition) == "table" and (worldPosition.z or worldPosition.Z or worldPosition.y or worldPosition.Y)) or 0
+            local okClick, clickErr = self:clickScreen(cx, cy, 0)
+            if not okClick then
+                return false, clickErr
+            end
+            return true, { channel = "input_fallback", slotKey = slotKey, rotations = rot % 4 }
+        end
+
+        function ActionBridge:upgradeTower(towerOrId, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local _, targetRef = resolveTowerRef(self, towerOrId)
+            local okR, dataR = self:_tryRemote("upgradeTower", targetRef)
+            if okR then
+                return true, dataR
+            end
+
+            local okKey, keyRes = self:pressKey(self._constants.Keybinds.Upgrade)
+            if not okKey then
+                return false, keyRes
+            end
+            return true, { channel = "input_fallback", key = self._constants.Keybinds.Upgrade }
+        end
+
+        function ActionBridge:sellTower(towerOrId, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local _, targetRef = resolveTowerRef(self, towerOrId)
+            local okR, dataR = self:_tryRemote("sellTower", targetRef)
+            if okR then
+                return true, dataR
+            end
+
+            local okKey, keyRes = self:pressKey(self._constants.Keybinds.Sell)
+            if not okKey then
+                return false, keyRes
+            end
+            return true, { channel = "input_fallback", key = self._constants.Keybinds.Sell }
+        end
+
+        function ActionBridge:setTargetPriority(towerOrId, targetPriority, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local normalized = self._constants.normalizeTargetPriority(targetPriority)
+            if not normalized then
+                return false, "Invalid target priority: " .. tostring(targetPriority)
+            end
+
+            local towerRec, targetRef = resolveTowerRef(self, towerOrId)
+            local okR, dataR = self:_tryRemote("setTargetPriority", targetRef, normalized)
+            if okR then
+                return true, dataR
+            end
+
+            local currentPriority = (towerRec and towerRec.targetPriority) or opts.currentPriority or "First"
+            local steps, stepErr = self._constants.getPriorityCycleSteps(currentPriority, normalized)
+            if not steps then
+                return false, stepErr
+            end
+
+            for _ = 1, steps do
+                local okKey, keyErr = self:pressKey(self._constants.Keybinds.CycleTarget)
+                if not okKey then
+                    return false, keyErr
+                end
+            end
+
+            if towerRec then
+                towerRec.targetPriority = normalized
+            end
+            return true, { channel = "input_fallback", key = self._constants.Keybinds.CycleTarget, steps = steps, priority = normalized }
+        end
+
+        function ActionBridge:useAbility(towerOrId, abilityNameOrIndex, extraTarget, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local _, targetRef = resolveTowerRef(self, towerOrId)
+            local okR, dataR = self:_tryRemote("useAbility", targetRef, abilityNameOrIndex, extraTarget)
+            if okR then
+                return true, dataR
+            end
+
+            local keyName = nil
+            if type(abilityNameOrIndex) == "number" then
+                keyName = self._constants.Keybinds.AbilitySlots[abilityNameOrIndex]
+            elseif type(abilityNameOrIndex) == "string" and #abilityNameOrIndex == 1 then
+                keyName = string.upper(abilityNameOrIndex)
+            else
+                keyName = self._constants.Keybinds.AbilitySlots[1]
+            end
+            local okKey, keyErr = self:pressKey(keyName)
+            if not okKey then
+                return false, keyErr
+            end
+            return true, { channel = "input_fallback", key = keyName }
+        end
+
+        --------------------------------------------------------------------------------
+        -- Controllable Unit Actions with Control State Guard
+        --------------------------------------------------------------------------------
+
+        function ActionBridge:_getCurrentlyControlledId()
+            if self._scanner then
+                local ctrl = self._scanner:getControlledTower()
+                if ctrl then
+                    return ctrl.id, ctrl
+                end
+            end
+            return self._activeControlledId, self._activeControlledRef
+        end
+
+        function ActionBridge:exitUnitControl(towerOrId, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local activeId, activeRec = self:_getCurrentlyControlledId()
+            local towerRec, targetRef = resolveTowerRef(self, towerOrId or activeRec or activeId)
+
+            local channel = nil
+            local okR, dataR = self:_tryRemote("exitUnitControl", targetRef)
+            if okR then
+                channel = dataR.channel
+            else
+                local okKey, keyErr = self:pressKey(self._constants.Keybinds.ExitControl)
+                if not okKey then
+                    return false, keyErr
+                end
+                channel = "input_fallback"
+            end
+
+            self._activeControlledId = nil
+            self._activeControlledRef = nil
+            if towerRec then
+                towerRec.isControlled = false
+            elseif activeRec then
+                activeRec.isControlled = false
+            end
+
+            -- Post-exit guard: mitigate Skibi Defense stuck tower-selection bug
+            local deselectApplied = false
+            local okDeselect = self:_tryRemote("deselectTower")
+            if okDeselect then
+                deselectApplied = true
+            else
+                local okEsc = self:pressKey(self._constants.Keybinds.CancelSelection)
+                if okEsc then
+                    deselectApplied = true
+                end
+            end
+
+            return true, {
+                channel = channel,
+                exitedId = (towerRec and towerRec.id) or activeId,
+                deselectApplied = deselectApplied,
+            }
+        end
+
+        function ActionBridge:enterUnitControl(towerOrId, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local towerRec, targetRef = resolveTowerRef(self, towerOrId)
+            local targetId = (towerRec and towerRec.id) or (type(towerOrId) == "string" and towerOrId or nil)
+            local currentId, currentRec = self:_getCurrentlyControlledId()
+
+            if currentId ~= nil and targetId ~= nil and currentId == targetId then
+                return true, { channel = "noop", alreadyControlled = true, controlledId = currentId }
+            end
+
+            -- Control State Guard: safely exit previous unit before switching
+            local exitedPrevious = false
+            if currentId ~= nil then
+                local okExit, exitErr = self:exitUnitControl(currentRec or currentId, { bypassThrottle = true })
+                if not okExit then
+                    return false, "Failed to exit previous controlled unit '" .. tostring(currentId) .. "': " .. tostring(exitErr)
+                end
+                exitedPrevious = true
+            end
+
+            local okR, dataR = self:_tryRemote("enterUnitControl", targetRef)
+            if okR then
+                self._activeControlledId = targetId
+                self._activeControlledRef = towerRec
+                if towerRec then
+                    towerRec.isControlled = true
+                end
+                return true, {
+                    channel = dataR.channel,
+                    controlledId = targetId,
+                    exitedPrevious = exitedPrevious,
+                    previousId = currentId,
+                }
+            end
+
+            local okKey, keyErr = self:pressKey("F")
+            if not okKey then
+                return false, keyErr
+            end
+            self._activeControlledId = targetId
+            self._activeControlledRef = towerRec
+            if towerRec then
+                towerRec.isControlled = true
+            end
+            return true, {
+                channel = "input_fallback",
+                controlledId = targetId,
+                exitedPrevious = exitedPrevious,
+                previousId = currentId,
+            }
+        end
+
+        function ActionBridge:driveControlledUnit(towerOrId, driveOpts)
+            driveOpts = driveOpts or {}
+            local okT, errT = self:_checkThrottle(driveOpts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+
+            local _, targetRef = resolveTowerRef(self, towerOrId)
+            local okR, dataR = self:_tryRemote("driveControlledUnit", targetRef, driveOpts)
+            if okR then
+                return true, dataR
+            end
+
+            local actionsDone = {}
+            if driveOpts.moveKey then
+                local okMove, moveErr = self:pressKey(driveOpts.moveKey)
+                if not okMove then
+                    return false, moveErr
+                end
+                actionsDone[#actionsDone + 1] = "move:" .. tostring(driveOpts.moveKey)
+            end
+            if driveOpts.skillSlot then
+                local key = self._constants.Keybinds.AbilitySlots[driveOpts.skillSlot] or tostring(driveOpts.skillSlot)
+                local okSkill, skillErr = self:pressKey(key)
+                if not okSkill then
+                    return false, skillErr
+                end
+                actionsDone[#actionsDone + 1] = "skill:" .. tostring(key)
+            end
+            if #actionsDone == 0 then
+                return false, "Fallback driveControlledUnit requires moveKey or skillSlot"
+            end
+            return true, { channel = "input_fallback", actions = actionsDone }
+        end
+
+        --------------------------------------------------------------------------------
+        -- Match Control APIs
+        --------------------------------------------------------------------------------
+
+        function ActionBridge:skipWave(opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("skipWave")
+            if okR then
+                return true, dataR
+            end
+            return false, "skipWave remote unavailable"
+        end
+
+        function ActionBridge:setGameSpeed(speed, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("setGameSpeed", speed)
+            if okR then
+                return true, dataR
+            end
+            return false, "setGameSpeed remote unavailable"
+        end
+
+        function ActionBridge:voteMap(mapName, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("voteMap", mapName)
+            if okR then
+                return true, dataR
+            end
+            return false, "voteMap remote unavailable"
+        end
+
+        function ActionBridge:voteDifficulty(difficulty, opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("voteDifficulty", difficulty)
+            if okR then
+                return true, dataR
+            end
+            return false, "voteDifficulty remote unavailable"
+        end
+
+        function ActionBridge:replayMatch(opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("replayMatch")
+            if okR then
+                return true, dataR
+            end
+            return false, "replayMatch remote unavailable"
+        end
+
+        function ActionBridge:returnToLobby(opts)
+            opts = opts or {}
+            local okT, errT = self:_checkThrottle(opts.bypassThrottle)
+            if not okT then
+                return false, errT
+            end
+            local okR, dataR = self:_tryRemote("returnToLobby")
+            if okR then
+                return true, dataR
+            end
+            return false, "returnToLobby remote unavailable"
+        end
+
+        --------------------------------------------------------------------------------
+        -- Remote Sniffer Lite (Safe Hook & Guaranteed Restoration)
+        --------------------------------------------------------------------------------
+
+        local function getHookFunctions(env)
+            local genv = env.GetGlobalEnv()
+            local hookFn = genv.hookmetamethod or _G.hookmetamethod
+            local getMethodFn = genv.getnamecallmethod or _G.getnamecallmethod
+            return hookFn, getMethodFn
+        end
+
+        --- Starts capturing outgoing FireServer/InvokeServer calls via hookmetamethod.
+        --- @param maxLogs number|nil Default 100
+        --- @return boolean, string|table
+        function ActionBridge:startSniffer(maxLogs)
+            if self._snifferActive then
+                return true, { alreadyActive = true }
+            end
+
+            self._env.ProbeCapabilities()
+            local hookFn, getMethodFn = getHookFunctions(self._env)
+            if not self._env.Capabilities.hookmetamethod or type(hookFn) ~= "function" then
+                return false, "hookmetamethod not supported"
+            end
+
+            self._snifferMaxLogs = (type(maxLogs) == "number" and maxLogs >= 1) and math.floor(maxLogs) or 100
+
+            local origRef = nil
+            local bridge = self
+
+            local function wrappedNamecall(target, ...)
+                local method = nil
+                if type(getMethodFn) == "function" then
+                    local okM, m = pcall(getMethodFn)
+                    if okM then
+                        method = m
+                    end
+                end
+
+                if bridge._snifferActive and (method == "FireServer" or method == "InvokeServer") then
+                    local argCount = select("#", ...)
+                    local argSummary = {}
+                    for i = 1, argCount do
+                        argSummary[i] = summarizeArg(select(i, ...), 0)
+                    end
+                    local remoteName = tostring(safeGetProperty(target, "Name") or "UnknownRemote")
+                    local okPath, remotePath = pcall(function()
+                        if type(target.GetFullName) == "function" then
+                            return target:GetFullName()
+                        end
+                        return remoteName
+                    end)
+
+                    local entry = {
+                        time = bridge._clock(),
+                        method = method,
+                        name = remoteName,
+                        path = okPath and remotePath or remoteName,
+                        args = argSummary,
+                    }
+                    local logs = bridge._snifferLogs
+                    logs[#logs + 1] = entry
+                    if #logs > bridge._snifferMaxLogs then
+                        table.remove(logs, 1)
+                    end
+                end
+
+                return origRef(target, ...)
+            end
+
+            local okHook, oldFn = pcall(hookFn, game, "__namecall", wrappedNamecall)
+            if not okHook or type(oldFn) ~= "function" then
+                return false, "Failed to install __namecall hook: " .. tostring(oldFn)
+            end
+
+            origRef = oldFn
+            self._origNamecall = oldFn
+            self._snifferActive = true
+            if self._logger then
+                self._logger:info("ActionBridge", "Remote Sniffer Lite started (maxLogs=%d).", self._snifferMaxLogs)
+            end
+            return true, { maxLogs = self._snifferMaxLogs }
+        end
+
+        --- Stops the Remote Sniffer and 100% restores the original __namecall metamethod.
+        --- @return boolean
+        function ActionBridge:stopSniffer()
+            if not self._snifferActive or type(self._origNamecall) ~= "function" then
+                self._snifferActive = false
+                self._origNamecall = nil
+                return false
+            end
+
+            local hookFn = getHookFunctions(self._env)
+            local orig = self._origNamecall
+            self._snifferActive = false
+            self._origNamecall = nil
+
+            if type(hookFn) == "function" then
+                local ok, err = pcall(hookFn, game, "__namecall", orig)
+                if not ok and self._logger then
+                    self._logger:error("ActionBridge", "Failed to restore __namecall: %s", tostring(err))
+                end
+            end
+
+            if self._logger then
+                self._logger:info("ActionBridge", "Remote Sniffer Lite stopped and original metamethod restored.")
+            end
+            return true
+        end
+
+        function ActionBridge:isSnifferActive()
+            return self._snifferActive == true
+        end
+
+        function ActionBridge:getSnifferLogs()
+            local copy = {}
+            for i = 1, #self._snifferLogs do
+                copy[i] = self._snifferLogs[i]
+            end
+            return copy
+        end
+
+        function ActionBridge:clearSnifferLogs()
+            self._snifferLogs = {}
+        end
+
+        --- Cleans up bridge resources (always restores sniffer hook if active).
+        function ActionBridge:destroy()
+            self:stopSniffer()
+        end
+
+        return ActionBridge
+    end
+
+    -- Module: game/constants
+    __MODULES["game/constants"] = function(Import)
+        --- Skibi Defense game constants, catalogs, keybinds, and instance path candidates.
+        --- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+        local Constants = {}
+
+        --------------------------------------------------------------------------------
+        -- Known Skibi Defense PlaceIds
+        --------------------------------------------------------------------------------
+
+        Constants.SupportedPlaceIds = {
+            [14279693118] = "Skibi Defense Main / Lobby",
+            [15444929588] = "Skibi Defense Lobby (Alt)",
+            [15860930970] = "Skibi Defense Match",
+        }
+
+        --------------------------------------------------------------------------------
+        -- Native Keybinds & Target Priority Cycling
+        --------------------------------------------------------------------------------
+
+        Constants.Keybinds = {
+            TowerSlots = {
+                [1] = "One",
+                [2] = "Two",
+                [3] = "Three",
+                [4] = "Four",
+                [5] = "Five",
+                [6] = "Six",
+                [7] = "Seven",
+                [8] = "Eight",
+                [9] = "Nine",
+                [10] = "Zero",
+            },
+            SlotChars = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+            Upgrade = "E",
+            Sell = "X",
+            CycleTarget = "Q",
+            Rotate = "R",
+            Pause = "Z",
+            ExitControl = "Backspace",
+            CancelSelection = "Escape",
+            AbilitySlots = {
+                [1] = "One",
+                [2] = "Two",
+                [3] = "Three",
+                [4] = "Four",
+                [5] = "Five",
+            },
+        }
+
+        Constants.TargetPriorities = {
+            "First",
+            "Last",
+            "Strongest",
+            "Weakest",
+            "Closest",
+        }
+
+        local PRIORITY_INDEX = {}
+        local PRIORITY_LOWER_MAP = {}
+        for i = 1, #Constants.TargetPriorities do
+            local name = Constants.TargetPriorities[i]
+            PRIORITY_INDEX[name] = i
+            PRIORITY_LOWER_MAP[string.lower(name)] = name
+        end
+
+        --- Normalizes a target priority string (case-insensitive) to canonical casing.
+        --- @param priority string|nil
+        --- @return string|nil
+        function Constants.normalizeTargetPriority(priority)
+            if type(priority) ~= "string" then
+                return nil
+            end
+            local trimmed = priority:match("^%s*(.-)%s*$")
+            if trimmed == "" then
+                return nil
+            end
+            return PRIORITY_LOWER_MAP[string.lower(trimmed)]
+        end
+
+        --- Computes the exact number of Q key presses to cycle from current to target priority.
+        --- @param currentPriority string
+        --- @param targetPriority string
+        --- @return number|nil, string|nil
+        function Constants.getPriorityCycleSteps(currentPriority, targetPriority)
+            local cur = Constants.normalizeTargetPriority(currentPriority)
+            local tgt = Constants.normalizeTargetPriority(targetPriority)
+            if not cur then
+                return nil, "Invalid current target priority: " .. tostring(currentPriority)
+            end
+            if not tgt then
+                return nil, "Invalid target priority: " .. tostring(targetPriority)
+            end
+            local count = #Constants.TargetPriorities
+            local curIdx = PRIORITY_INDEX[cur]
+            local tgtIdx = PRIORITY_INDEX[tgt]
+            return (tgtIdx - curIdx) % count, nil
+        end
+
+        --------------------------------------------------------------------------------
+        -- Boss Catalog & Heuristic Rules
+        --------------------------------------------------------------------------------
+
+        Constants.BossConfig = {
+            defaultBossHpThreshold = 50000000,
+            flyingAltitudeThreshold = 12,
+            bossKeywords = {
+                "boss",
+                "titan",
+                "juggernaut",
+                "g-toilet",
+                "g-man",
+                "gman",
+                "familiar face",
+                "jeffrey",
+                "corrupted",
+                "overlord",
+                "emperor",
+                "astro",
+            },
+        }
+
+        Constants.BossCatalog = {
+            ["Scientist Boss Toilet"] = {
+                name = "Scientist Boss Toilet",
+                isBoss = true,
+                isFlying = true,
+                offTrack = true,
+                canStunTowers = true,
+                hasHighShield = false,
+                threat = 10,
+                aliases = { "Scientist Boss", "Chief Scientist" },
+            },
+            ["A Familiar Face"] = {
+                name = "A Familiar Face",
+                isBoss = true,
+                isFlying = false,
+                offTrack = false,
+                canStunTowers = true,
+                ignoreStunResist = true,
+                hasHighShield = true,
+                threat = 10,
+                aliases = { "Familiar Face" },
+            },
+            ["G-Toilet"] = {
+                name = "G-Toilet",
+                isBoss = true,
+                isFlying = true,
+                offTrack = false,
+                canStunTowers = true,
+                hasHighShield = true,
+                threat = 9,
+                aliases = { "G-Man", "GMan", "G-Toilet Boss" },
+            },
+            ["Astro Juggernaut"] = {
+                name = "Astro Juggernaut",
+                isBoss = true,
+                isFlying = true,
+                offTrack = false,
+                canStunTowers = true,
+                hasHighShield = true,
+                threat = 10,
+                aliases = { "CORRUPTED JUGGERNAUT", "Corrupted Juggernaut", "Juggernaut" },
+            },
+            ["Upgraded Controlled Speaker Titan"] = {
+                name = "Upgraded Controlled Speaker Titan",
+                isBoss = true,
+                isFlying = false,
+                offTrack = false,
+                canStunTowers = true,
+                hasHighShield = false,
+                threat = 9,
+                aliases = { "Controlled Speaker Titan", "Infected Speaker Titan" },
+            },
+            ["Jeffrey"] = {
+                name = "Jeffrey",
+                isBoss = true,
+                isFlying = false,
+                offTrack = false,
+                canStunTowers = true,
+                hasHighShield = false,
+                threat = 9,
+                aliases = {},
+            },
+            ["Corrupted"] = {
+                name = "Corrupted",
+                isBoss = true,
+                isFlying = false,
+                offTrack = false,
+                canStunTowers = true,
+                hasHighShield = true,
+                threat = 8,
+                aliases = { "Corrupted Boss" },
+            },
+        }
+
+        --- Looks up a boss entry in BossCatalog by exact name, alias, or substring.
+        --- @param enemyName string|nil
+        --- @return table|nil
+        function Constants.matchBoss(enemyName)
+            if type(enemyName) ~= "string" or enemyName == "" then
+                return nil
+            end
+            local direct = Constants.BossCatalog[enemyName]
+            if direct then
+                return direct
+            end
+            local lowerName = string.lower(enemyName)
+            for key, info in pairs(Constants.BossCatalog) do
+                if string.lower(key) == lowerName then
+                    return info
+                end
+                if type(info.aliases) == "table" then
+                    for i = 1, #info.aliases do
+                        if string.lower(info.aliases[i]) == lowerName then
+                            return info
+                        end
+                    end
+                end
+            end
+            for key, info in pairs(Constants.BossCatalog) do
+                if lowerName:find(string.lower(key), 1, true) then
+                    return info
+                end
+                if type(info.aliases) == "table" then
+                    for i = 1, #info.aliases do
+                        if lowerName:find(string.lower(info.aliases[i]), 1, true) then
+                            return info
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+
+        --- Checks whether an enemy name matches any generic boss keyword.
+        --- @param enemyName string|nil
+        --- @return boolean
+        function Constants.hasBossKeyword(enemyName)
+            if type(enemyName) ~= "string" or enemyName == "" then
+                return false
+            end
+            local lowerName = string.lower(enemyName)
+            local keywords = Constants.BossConfig.bossKeywords
+            for i = 1, #keywords do
+                if lowerName:find(keywords[i], 1, true) then
+                    return true
+                end
+            end
+            return false
+        end
+
+        --------------------------------------------------------------------------------
+        -- Unit & Controllable Unit Catalog
+        --------------------------------------------------------------------------------
+
+        Constants.UnitCatalog = {
+            ["G-Toilet 5.0"] = {
+                name = "G-Toilet 5.0",
+                isControllable = true,
+                role = "controllable",
+                chainGroup = nil,
+                aliases = { "G-Man 5.0", "GToilet 5.0" },
+                skills = {
+                    Core = { slot = 1, range = 999, cooldown = 100, coneAngleDeg = 360 },
+                    HeavyPunch = { slot = 2, range = 45, cooldown = 25, coneAngleDeg = 35 },
+                    Combo = { slot = 3, range = 35, cooldown = 10, coneAngleDeg = 15 },
+                    Laser = { slot = 4, range = 140, cooldown = 0.4, coneAngleDeg = 20 },
+                },
+            },
+            ["Upgraded DJ Toilet Mech"] = {
+                name = "Upgraded DJ Toilet Mech",
+                isControllable = true,
+                role = "controllable",
+                chainGroup = nil,
+                aliases = { "DJ Toilet Mech", "UDJTM" },
+                skills = {
+                    SonicBlast = { slot = 1, range = 80, cooldown = 15, coneAngleDeg = 45 },
+                    BassDrop = { slot = 2, range = 100, cooldown = 35, coneAngleDeg = 360 },
+                },
+            },
+            ["Upgraded Colossal TV Guy"] = {
+                name = "Upgraded Colossal TV Guy",
+                isControllable = true,
+                role = "controllable",
+                chainGroup = nil,
+                aliases = { "Astro Upgraded Titan TV Man", "Upgraded Titan TV Man", "UTTVM" },
+                skills = {
+                    RedScreen = { slot = 1, range = 110, cooldown = 30, coneAngleDeg = 60 },
+                    SwordSlash = { slot = 2, range = 45, cooldown = 12, coneAngleDeg = 40 },
+                    CoreBeam = { slot = 3, range = 180, cooldown = 45, coneAngleDeg = 20 },
+                },
+            },
+            ["Upgraded Speaker Mech"] = {
+                name = "Upgraded Speaker Mech",
+                isControllable = true,
+                role = "controllable",
+                chainGroup = nil,
+                aliases = { "Speaker Mech" },
+                skills = {
+                    Soundwave = { slot = 1, range = 70, cooldown = 14, coneAngleDeg = 50 },
+                    Blaster = { slot = 2, range = 120, cooldown = 1.5, coneAngleDeg = 20 },
+                },
+            },
+            ["Ultimate Clockman"] = {
+                name = "Ultimate Clockman",
+                isControllable = false,
+                role = "control",
+                chainGroup = "timestop",
+                aliases = { "Upgraded Titan Clockman", "UTCM Clock" },
+                skills = {
+                    TimeStop = { slot = 1, range = 999, cooldown = 90, coneAngleDeg = 360 },
+                },
+            },
+            ["Clock Girl"] = {
+                name = "Clock Girl",
+                isControllable = false,
+                role = "control",
+                chainGroup = "slow",
+                aliases = { "Clockwoman", "Clock Woman" },
+                skills = {
+                    TimeSlow = { slot = 1, range = 999, cooldown = 45, coneAngleDeg = 360 },
+                },
+            },
+            ["Dancing Camera"] = {
+                name = "Dancing Camera",
+                isControllable = false,
+                role = "economy",
+                chainGroup = nil,
+                aliases = { "Dancing Cameraman" },
+                skills = {},
+            },
+            ["Timer Clockman"] = {
+                name = "Timer Clockman",
+                isControllable = false,
+                role = "economy",
+                chainGroup = nil,
+                aliases = { "Clock Farm" },
+                skills = {},
+            },
+            ["DJ Woman"] = {
+                name = "DJ Woman",
+                isControllable = false,
+                role = "support",
+                chainGroup = nil,
+                aliases = { "DJ Speakerwoman" },
+                skills = {},
+            },
+            ["Secret Agent"] = {
+                name = "Secret Agent",
+                isControllable = false,
+                role = "support",
+                chainGroup = nil,
+                aliases = {},
+                skills = {},
+            },
+        }
+
+        --- Looks up a unit entry in UnitCatalog by exact name, alias, or substring.
+        --- @param unitName string|nil
+        --- @return table|nil
+        function Constants.matchUnit(unitName)
+            if type(unitName) ~= "string" or unitName == "" then
+                return nil
+            end
+            local direct = Constants.UnitCatalog[unitName]
+            if direct then
+                return direct
+            end
+            local lowerName = string.lower(unitName)
+            for key, info in pairs(Constants.UnitCatalog) do
+                if string.lower(key) == lowerName then
+                    return info
+                end
+                if type(info.aliases) == "table" then
+                    for i = 1, #info.aliases do
+                        if string.lower(info.aliases[i]) == lowerName then
+                            return info
+                        end
+                    end
+                end
+            end
+            for key, info in pairs(Constants.UnitCatalog) do
+                if lowerName:find(string.lower(key), 1, true) then
+                    return info
+                end
+                if type(info.aliases) == "table" then
+                    for i = 1, #info.aliases do
+                        if lowerName:find(string.lower(info.aliases[i]), 1, true) then
+                            return info
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+
+        --------------------------------------------------------------------------------
+        -- Instance Tree & Remote Candidate Paths
+        --------------------------------------------------------------------------------
+
+        Constants.Paths = {
+            TowerContainers = { "Towers", "Units", "PlacedTowers", "FriendlyUnits" },
+            EnemyContainers = { "Enemies", "Mobs", "Toilets", "NPCs" },
+            MapContainers = { "Map", "CurrentMap", "Arena", "MapModel" },
+            HudGuiNames = { "HUD", "MainHUD", "GameHUD", "MatchGui", "MainGui", "TopBar" },
+            RemoteFolders = { "Remotes", "Events", "Functions", "Network", "GameRemotes" },
+            RemoteCandidates = {
+                placeTower = { "PlaceTower", "PlaceUnit", "SpawnTower", "DeployTower" },
+                upgradeTower = { "UpgradeTower", "UpgradeUnit", "Upgrade" },
+                sellTower = { "SellTower", "SellUnit", "Sell" },
+                setTargetPriority = { "ChangeTarget", "SetTarget", "SetTargetPriority", "TargetMode" },
+                useAbility = { "UseAbility", "ActivateAbility", "TriggerAbility", "CastSkill" },
+                enterUnitControl = { "ControlUnit", "EnterControl", "StartControl", "PossessUnit" },
+                exitUnitControl = { "ExitControl", "StopControl", "ReleaseControl", "UnpossessUnit" },
+                driveControlledUnit = { "DriveUnit", "ControlAction", "ControlledSkill", "UnitInput" },
+                deselectTower = { "DeselectTower", "ClearSelection", "UnselectUnit" },
+                skipWave = { "SkipWave", "VoteSkip", "Skip" },
+                setGameSpeed = { "SetSpeed", "ChangeSpeed", "ToggleSpeed", "GameSpeed" },
+                voteMap = { "VoteMap", "SelectMap" },
+                voteDifficulty = { "VoteDifficulty", "SelectDifficulty" },
+                replayMatch = { "Replay", "ReplayMatch", "VoteReplay", "PlayAgain" },
+                returnToLobby = { "ReturnToLobby", "BackToLobby", "TeleportLobby" },
+            },
+        }
+
+        return Constants
+    end
+
+    -- Module: game/state_scanner
+    __MODULES["game/state_scanner"] = function(Import)
+        --- Real-time battlefield state scanner, spatial query helper, and diff event dispatcher.
+        --- Strictly compatible with Lua 5.1 and Roblox Luau.
+
+        local Env = Import("core/env")
+        local Constants = Import("game/constants")
+
+        local StateScanner = {}
+        StateScanner.__index = StateScanner
+
+        --------------------------------------------------------------------------------
+        -- Number & Fraction Text Parsers (K/M/B/T, Currency, Commas, Wave Formats)
+        --------------------------------------------------------------------------------
+
+        local SUFFIX_MULTIPLIERS = {
+            k = 1e3,
+            m = 1e6,
+            b = 1e9,
+            t = 1e12,
+        }
+
+        --- Parses formatted numbers such as "$1,250", "$1.5M", "$3.25B", "205K", "Wave 15/30".
+        --- Returns nil safely on invalid input.
+        --- @param raw any
+        --- @return number|nil
+        function StateScanner.parseNumberText(raw)
+            if type(raw) == "number" then
+                if raw ~= raw or raw == math.huge or raw == -math.huge then
+                    return nil
+                end
+                return raw
+            end
+            if type(raw) ~= "string" then
+                return nil
+            end
+
+            local cleaned = raw:match("^%s*(.-)%s*$")
+            if cleaned == "" then
+                return nil
+            end
+
+            cleaned = cleaned:gsub(",", "")
+            cleaned = cleaned:gsub("[$]", "")
+
+            local sign, numPart, suffix = cleaned:match("([+-]?)(%d+%.?%d*)([KkMmBbTt]?)")
+            if not numPart then
+                sign, numPart, suffix = cleaned:match("([+-]?)(%.%d+)([KkMmBbTt]?)")
+            end
+            if not numPart then
+                return nil
+            end
+
+            local base = tonumber((sign or "") .. numPart)
+            if not base then
+                return nil
+            end
+
+            if suffix and suffix ~= "" then
+                local mult = SUFFIX_MULTIPLIERS[string.lower(suffix)]
+                if mult then
+                    base = base * mult
+                end
+            end
+
+            return base
+        end
+
+        --- Parses fraction strings like "Wave 15/30" or "100 / 250" into (current, max).
+        --- @param raw any
+        --- @return number|nil, number|nil
+        function StateScanner.parseFractionText(raw)
+            if type(raw) ~= "string" then
+                return StateScanner.parseNumberText(raw), nil
+            end
+            local left, right = raw:match("([^/]+)/(.+)")
+            if left and right then
+                return StateScanner.parseNumberText(left), StateScanner.parseNumberText(right)
+            end
+            return StateScanner.parseNumberText(raw), nil
+        end
+
+        --------------------------------------------------------------------------------
+        -- Vector & Instance Extraction Helpers
+        --------------------------------------------------------------------------------
+
+        local function extractVec3(val)
+            if val == nil then
+                return nil
+            end
+            local t = type(val)
+            if t == "table" or t == "userdata" then
+                local ok, x, y, z = pcall(function()
+                    local vx = val.X ~= nil and val.X or val.x
+                    local vy = val.Y ~= nil and val.Y or val.y
+                    local vz = val.Z ~= nil and val.Z or val.z
+                    return vx, vy, vz
+                end)
+                if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+                    return { x = x, y = y, z = z }
+                end
+            end
+            return nil
+        end
+
+        local function safeGetChildren(inst)
+            if inst == nil then
+                return {}
+            end
+            local ok, children = pcall(function()
+                return inst:GetChildren()
+            end)
+            if ok and type(children) == "table" then
+                return children
+            end
+            return {}
+        end
+
+        local function safeFindFirstChild(inst, name, recursive)
+            if inst == nil or type(name) ~= "string" then
+                return nil
+            end
+            local ok, child = pcall(function()
+                if recursive then
+                    return inst:FindFirstChild(name, true)
+                end
+                return inst:FindFirstChild(name)
+            end)
+            if ok then
+                return child
+            end
+            return nil
+        end
+
+        local function safeGetAttribute(inst, attrName)
+            if inst == nil then
+                return nil
+            end
+            local ok, val = pcall(function()
+                if type(inst.GetAttribute) == "function" then
+                    return inst:GetAttribute(attrName)
+                end
+                return nil
+            end)
+            if ok then
+                return val
+            end
+            return nil
+        end
+
+        local function safeGetProperty(inst, propName)
+            if inst == nil then
+                return nil
+            end
+            local ok, val = pcall(function()
+                return inst[propName]
+            end)
+            if ok then
+                return val
+            end
+            return nil
+        end
+
+        local function readField(inst, candidateNames, defaultVal)
+            if inst == nil then
+                return defaultVal
+            end
+            local statsFolder = safeFindFirstChild(inst, "Stats") or safeFindFirstChild(inst, "Config")
+            for i = 1, #candidateNames do
+                local name = candidateNames[i]
+                local attr = safeGetAttribute(inst, name)
+                if attr ~= nil then
+                    return attr
+                end
+                local child = safeFindFirstChild(inst, name)
+                if child ~= nil then
+                    local v = safeGetProperty(child, "Value")
+                    if v ~= nil then
+                        return v
+                    end
+                    local txt = safeGetProperty(child, "Text")
+                    if txt ~= nil then
+                        return txt
+                    end
+                end
+                if statsFolder ~= nil then
+                    local sub = safeFindFirstChild(statsFolder, name)
+                    if sub ~= nil then
+                        local v = safeGetProperty(sub, "Value")
+                        if v ~= nil then
+                            return v
+                        end
+                    end
+                end
+            end
+            return defaultVal
+        end
+
+        local function getInstancePosition(inst)
+            if inst == nil then
+                return { x = 0, y = 0, z = 0 }
+            end
+            local hrp = safeFindFirstChild(inst, "HumanoidRootPart")
+            if hrp then
+                local p = extractVec3(safeGetProperty(hrp, "Position"))
+                if p then
+                    return p
+                end
+            end
+            local primary = safeGetProperty(inst, "PrimaryPart")
+            if primary then
+                local p = extractVec3(safeGetProperty(primary, "Position"))
+                if p then
+                    return p
+                end
+            end
+            local okPivot, pivot = pcall(function()
+                if type(inst.GetPivot) == "function" then
+                    return inst:GetPivot()
+                end
+                return nil
+            end)
+            if okPivot and pivot then
+                local p = extractVec3(safeGetProperty(pivot, "Position"))
+                if p then
+                    return p
+                end
+            end
+            local directPos = extractVec3(safeGetProperty(inst, "Position"))
+            if directPos then
+                return directPos
+            end
+            local cf = safeGetProperty(inst, "CFrame")
+            if cf then
+                local p = extractVec3(safeGetProperty(cf, "Position"))
+                if p then
+                    return p
+                end
+            end
+            return { x = 0, y = 0, z = 0 }
+        end
+
+        local function getInstanceId(inst, fallbackPrefix, idx)
+            local attrId = safeGetAttribute(inst, "Id") or safeGetAttribute(inst, "UnitId") or safeGetAttribute(inst, "EnemyId")
+            if attrId ~= nil then
+                return tostring(attrId)
+            end
+            local idChild = safeFindFirstChild(inst, "Id") or safeFindFirstChild(inst, "UID")
+            if idChild then
+                local v = safeGetProperty(idChild, "Value")
+                if v ~= nil then
+                    return tostring(v)
+                end
+            end
+            local name = tostring(safeGetProperty(inst, "Name") or fallbackPrefix)
+            return name .. "#" .. tostring(idx)
+        end
+
+        local function findFirstContainer(parent, candidates)
+            if parent == nil then
+                return nil
+            end
+            for i = 1, #candidates do
+                local c = safeFindFirstChild(parent, candidates[i])
+                if c ~= nil then
+                    return c
+                end
+            end
+            return nil
+        end
+
+        --------------------------------------------------------------------------------
+        -- StateScanner Constructor
+        --------------------------------------------------------------------------------
+
+        --- Creates a new StateScanner instance.
+        --- @param deps table|nil { env, logger, eventBus, config, constants, clock }
+        --- @return table
+        function StateScanner.new(deps)
+            deps = deps or {}
+            local self = setmetatable({
+                _env = deps.env or Env,
+                _logger = deps.logger,
+                _eventBus = deps.eventBus,
+                _config = deps.config,
+                _constants = deps.constants or Constants,
+                _clock = deps.clock or os.clock,
+                _lastSnapshot = nil,
+                _lastWave = nil,
+                _waveStartTime = nil,
+                _knownBosses = {},
+                _lastControlledId = nil,
+                _knownStunned = {},
+                _lastMatchResult = "ongoing",
+            }, StateScanner)
+            return self
+        end
+
+        --- Extracts the current map anchor (origin Position & optional CFrame).
+        --- @return table { position = { x, y, z }, cframe = any|nil }
+        function StateScanner:getMapAnchor()
+            local workspace = self._env.GetService("Workspace")
+            if not workspace then
+                return { position = { x = 0, y = 0, z = 0 }, cframe = nil }
+            end
+            local mapContainer = findFirstContainer(workspace, self._constants.Paths.MapContainers)
+            if mapContainer then
+                local anchorPart = safeFindFirstChild(mapContainer, "MapAnchor")
+                    or safeFindFirstChild(mapContainer, "Origin")
+                    or safeFindFirstChild(mapContainer, "Spawn")
+                    or safeGetProperty(mapContainer, "PrimaryPart")
+                    or mapContainer
+                local pos = getInstancePosition(anchorPart)
+                local cf = safeGetProperty(anchorPart, "CFrame")
+                return { position = pos, cframe = cf }
+            end
+            return { position = { x = 0, y = 0, z = 0 }, cframe = nil }
+        end
+
+        local function getLocalPlayerInfo(env)
+            local players = env.GetService("Players")
+            if not players then
+                return nil, nil, nil
+            end
+            local lp = safeGetProperty(players, "LocalPlayer")
+            if not lp then
+                return nil, nil, nil
+            end
+            local name = safeGetProperty(lp, "Name")
+            local userId = safeGetProperty(lp, "UserId")
+            return lp, name, userId
+        end
+
+        local function readHudValue(localPlayer, hudNames, labelNames)
+            if not localPlayer then
+                return nil
+            end
+            local playerGui = safeFindFirstChild(localPlayer, "PlayerGui") or safeGetProperty(localPlayer, "PlayerGui")
+            if not playerGui then
+                return nil
+            end
+            for i = 1, #hudNames do
+                local gui = safeFindFirstChild(playerGui, hudNames[i])
+                if gui then
+                    for j = 1, #labelNames do
+                        local lbl = safeFindFirstChild(gui, labelNames[j], true)
+                        if lbl then
+                            local txt = safeGetProperty(lbl, "Text")
+                            if txt ~= nil and txt ~= "" then
+                                return txt
+                            end
+                            local val = safeGetProperty(lbl, "Value")
+                            if val ~= nil then
+                                return val
+                            end
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+
+        local function extractAbilities(inst, catalogUnit)
+            local abilities = {}
+            local seen = {}
+
+            local abFolder = safeFindFirstChild(inst, "Abilities") or safeFindFirstChild(inst, "Skills")
+            if abFolder then
+                local children = safeGetChildren(abFolder)
+                for i = 1, #children do
+                    local child = children[i]
+                    local abName = tostring(safeGetProperty(child, "Name") or ("Ability" .. tostring(i)))
+                    local cd = tonumber(readField(child, { "Cooldown", "MaxCooldown" }, 0)) or 0
+                    local rem = tonumber(readField(child, { "Remaining", "CooldownRemaining", "Timer" }, 0)) or 0
+                    local readyAttr = readField(child, { "Ready", "IsReady" }, nil)
+                    local ready = readyAttr ~= nil and (readyAttr == true) or (rem <= 0)
+                    abilities[#abilities + 1] = {
+                        name = abName,
+                        slot = tonumber(readField(child, { "Slot" }, i)) or i,
+                        cooldown = cd,
+                        remaining = rem,
+                        ready = ready,
+                        range = tonumber(readField(child, { "Range" }, 0)) or 0,
+                    }
+                    seen[abName] = true
+                end
+            end
+
+            if catalogUnit and type(catalogUnit.skills) == "table" then
+                for skillName, meta in pairs(catalogUnit.skills) do
+                    if not seen[skillName] then
+                        abilities[#abilities + 1] = {
+                            name = skillName,
+                            slot = meta.slot or 1,
+                            cooldown = meta.cooldown or 0,
+                            remaining = 0,
+                            ready = true,
+                            range = meta.range or 0,
+                            coneAngleDeg = meta.coneAngleDeg or 360,
+                        }
+                    end
+                end
+                table.sort(abilities, function(a, b)
+                    return (a.slot or 99) < (b.slot or 99)
+                end)
+            end
+
+            return abilities
+        end
+
+        --------------------------------------------------------------------------------
+        -- Full Battlefield Scan & Diff Event Dispatch
+        --------------------------------------------------------------------------------
+
+        --- Scans the current battlefield state, updates cached snapshot, and dispatches diff events.
+        --- @return table snapshot
+        function StateScanner:scan()
+            local now = self._clock()
+            local workspace = self._env.GetService("Workspace")
+            local replicatedStorage = self._env.GetService("ReplicatedStorage")
+            local localPlayer, localName, localUserId = getLocalPlayerInfo(self._env)
+            local hudNames = self._constants.Paths.HudGuiNames
+            local mapAnchor = self:getMapAnchor()
+            local anchorY = mapAnchor.position.y or 0
+
+            local bossHpThreshold = self._constants.BossConfig.defaultBossHpThreshold
+            if self._config then
+                local cfgThresh = self._config:get("scanner.bossHpThreshold")
+                if type(cfgThresh) == "number" and cfgThresh > 0 then
+                    bossHpThreshold = cfgThresh
+                end
+            end
+
+            local matchInfo = safeFindFirstChild(replicatedStorage, "MatchInfo")
+                or safeFindFirstChild(replicatedStorage, "GameState")
+                or safeFindFirstChild(workspace, "MatchInfo")
+
+            local rawWave = readField(matchInfo, { "Wave", "CurrentWave" }, nil)
+                or readHudValue(localPlayer, hudNames, { "WaveLabel", "WaveText", "Wave" })
+            local wave, maxWaveFromText = StateScanner.parseFractionText(rawWave)
+            wave = wave or 0
+            local maxWave = StateScanner.parseNumberText(readField(matchInfo, { "MaxWave", "TotalWaves" }, nil))
+                or maxWaveFromText
+                or 0
+
+            local rawCash = readField(localPlayer, { "Cash", "Money" }, nil)
+                or readField(matchInfo, { "Cash", "Money" }, nil)
+                or readHudValue(localPlayer, hudNames, { "CashLabel", "MoneyLabel", "Cash" })
+            local cash = StateScanner.parseNumberText(rawCash) or 0
+
+            local rawCredits = readField(localPlayer, { "Credits", "Gems" }, nil)
+                or readHudValue(localPlayer, hudNames, { "CreditsLabel", "Credits" })
+            local credits = StateScanner.parseNumberText(rawCredits) or 0
+
+            local rawBaseHp = readField(matchInfo, { "BaseHP", "BaseHealth", "Health" }, nil)
+                or readHudValue(localPlayer, hudNames, { "BaseHealthLabel", "BaseHPLabel", "BaseHP" })
+            local baseHp, maxBaseHpFromText = StateScanner.parseFractionText(rawBaseHp)
+            baseHp = baseHp or 0
+            local maxBaseHp = StateScanner.parseNumberText(readField(matchInfo, { "MaxBaseHP", "MaxBaseHealth" }, nil))
+                or maxBaseHpFromText
+                or baseHp
+
+            local maxTowers = StateScanner.parseNumberText(readField(matchInfo, { "MaxTowers", "TowerLimit" }, nil)) or 20
+            local gameSpeed = StateScanner.parseNumberText(readField(matchInfo, { "GameSpeed", "Speed" }, nil)) or 1
+            local isPaused = readField(matchInfo, { "IsPaused", "Paused" }, false) == true
+
+            local rawResult = readField(matchInfo, { "MatchResult", "Result", "Status" }, nil)
+                or readHudValue(localPlayer, hudNames, { "ResultLabel", "MatchResult" })
+            local matchResult = "ongoing"
+            if type(rawResult) == "string" then
+                local lr = string.lower(rawResult)
+                if lr:find("victory", 1, true) or lr:find("win", 1, true) then
+                    matchResult = "victory"
+                elseif lr:find("defeat", 1, true) or lr:find("lose", 1, true) or lr:find("game over", 1, true) then
+                    matchResult = "defeat"
+                end
+            end
+
+            if self._lastWave == nil then
+                self._waveStartTime = now
+            elseif wave ~= self._lastWave then
+                self._waveStartTime = now
+            end
+            local waveElapsed = now - (self._waveStartTime or now)
+            if waveElapsed < 0 then
+                waveElapsed = 0
+            end
+
+            -- Friendly Towers
+            local towers = {}
+            local towerContainer = findFirstContainer(workspace, self._constants.Paths.TowerContainers)
+            if towerContainer then
+                local children = safeGetChildren(towerContainer)
+                for i = 1, #children do
+                    local inst = children[i]
+                    local tName = tostring(safeGetProperty(inst, "Name") or "UnknownTower")
+                    local catalogUnit = self._constants.matchUnit(tName)
+                    local ownerRaw = readField(inst, { "Owner", "OwnerName", "Player" }, nil)
+                    local ownerStr = nil
+                    if type(ownerRaw) == "table" or type(ownerRaw) == "userdata" then
+                        ownerStr = tostring(safeGetProperty(ownerRaw, "Name") or "")
+                    elseif ownerRaw ~= nil then
+                        ownerStr = tostring(ownerRaw)
+                    end
+
+                    local isOwned = false
+                    if ownerStr == nil or ownerStr == "" then
+                        isOwned = (localName == nil)
+                    elseif localName and ownerStr == localName then
+                        isOwned = true
+                    elseif localUserId and ownerStr == tostring(localUserId) then
+                        isOwned = true
+                    end
+
+                    local ctrlAttr = readField(inst, { "IsControllable", "Controllable" }, nil)
+                    local isControllable = false
+                    if ctrlAttr ~= nil then
+                        isControllable = (ctrlAttr == true)
+                    elseif catalogUnit then
+                        isControllable = (catalogUnit.isControllable == true)
+                    end
+
+                    local isControlled = readField(inst, { "IsControlled", "Controlled", "InControl" }, false) == true
+                    local isStunned = readField(inst, { "IsStunned", "Stunned", "Disabled" }, false) == true
+
+                    local rawPriority = readField(inst, { "TargetPriority", "TargetMode", "Targeting" }, "First")
+                    local targetPriority = self._constants.normalizeTargetPriority(tostring(rawPriority)) or "First"
+
+                    local entry = {
+                        id = getInstanceId(inst, "Tower", i),
+                        name = tName,
+                        owner = ownerStr,
+                        isOwnedByLocal = isOwned,
+                        position = getInstancePosition(inst),
+                        level = StateScanner.parseNumberText(readField(inst, { "Level", "UpgradeLevel" }, 1)) or 1,
+                        maxLevel = StateScanner.parseNumberText(readField(inst, { "MaxLevel" }, 5)) or 5,
+                        upgradeCost = StateScanner.parseNumberText(readField(inst, { "UpgradeCost", "NextCost" }, 0)) or 0,
+                        sellValue = StateScanner.parseNumberText(readField(inst, { "SellValue", "SellPrice" }, 0)) or 0,
+                        targetPriority = targetPriority,
+                        isControllable = isControllable,
+                        isControlled = isControlled,
+                        isStunned = isStunned,
+                        chainGroup = readField(inst, { "ChainGroup" }, catalogUnit and catalogUnit.chainGroup or nil),
+                        role = readField(inst, { "Role" }, catalogUnit and catalogUnit.role or "dps"),
+                        abilities = extractAbilities(inst, catalogUnit),
+                        instance = inst,
+                    }
+                    towers[#towers + 1] = entry
+                end
+            end
+
+            -- Enemies & Active Bosses
+            local enemies = {}
+            local activeBosses = {}
+            local enemyContainer = findFirstContainer(workspace, self._constants.Paths.EnemyContainers)
+            if enemyContainer then
+                local children = safeGetChildren(enemyContainer)
+                for i = 1, #children do
+                    local inst = children[i]
+                    local eName = tostring(safeGetProperty(inst, "Name") or "UnknownEnemy")
+                    local pos = getInstancePosition(inst)
+
+                    local humanoid = safeFindFirstChild(inst, "Humanoid")
+                    local hp = StateScanner.parseNumberText(readField(inst, { "HP", "Health" }, nil))
+                        or (humanoid and StateScanner.parseNumberText(safeGetProperty(humanoid, "Health")))
+                        or 0
+                    local maxHp = StateScanner.parseNumberText(readField(inst, { "MaxHP", "MaxHealth" }, nil))
+                        or (humanoid and StateScanner.parseNumberText(safeGetProperty(humanoid, "MaxHealth")))
+                        or hp
+                    local shield = StateScanner.parseNumberText(readField(inst, { "Shield", "Armor" }, 0)) or 0
+                    local speed = StateScanner.parseNumberText(readField(inst, { "Speed", "WalkSpeed" }, nil))
+                        or (humanoid and StateScanner.parseNumberText(safeGetProperty(humanoid, "WalkSpeed")))
+                        or 0
+                    local pathProgress = StateScanner.parseNumberText(readField(inst, { "PathProgress", "Progress", "Waypoint" }, 0)) or 0
+                    local distToBase = StateScanner.parseNumberText(readField(inst, { "DistanceToBase", "DistToBase" }, 0)) or 0
+
+                    local bossMeta = self._constants.matchBoss(eName)
+                    local bossAttr = readField(inst, { "IsBoss", "Boss" }, nil)
+                    local isBoss = false
+                    if bossAttr ~= nil then
+                        isBoss = (bossAttr == true)
+                    elseif bossMeta ~= nil then
+                        isBoss = true
+                    elseif maxHp >= bossHpThreshold then
+                        isBoss = true
+                    elseif self._constants.hasBossKeyword(eName) then
+                        isBoss = true
+                    end
+
+                    local flyAttr = readField(inst, { "IsFlying", "Flying" }, nil)
+                    local isFlying = false
+                    if flyAttr ~= nil then
+                        isFlying = (flyAttr == true)
+                    elseif bossMeta and bossMeta.isFlying then
+                        isFlying = true
+                    elseif (pos.y - anchorY) >= self._constants.BossConfig.flyingAltitudeThreshold then
+                        isFlying = true
+                    end
+
+                    local enemyEntry = {
+                        id = getInstanceId(inst, "Enemy", i),
+                        name = eName,
+                        position = pos,
+                        hp = hp,
+                        maxHp = maxHp,
+                        shield = shield,
+                        isBoss = isBoss,
+                        isFlying = isFlying,
+                        speed = speed,
+                        pathProgress = pathProgress,
+                        distanceToBase = distToBase,
+                        instance = inst,
+                    }
+                    enemies[#enemies + 1] = enemyEntry
+                    if isBoss and hp > 0 then
+                        activeBosses[#activeBosses + 1] = enemyEntry
+                    end
+                end
+            end
+
+            local inMatch = (wave > 0) or (towerContainer ~= nil) or (enemyContainer ~= nil) or (matchInfo ~= nil)
+
+            local snapshot = {
+                timestamp = now,
+                inMatch = inMatch,
+                wave = wave,
+                maxWave = maxWave,
+                waveElapsed = waveElapsed,
+                cash = cash,
+                credits = credits,
+                baseHp = baseHp,
+                maxBaseHp = maxBaseHp,
+                towerCount = #towers,
+                maxTowers = maxTowers,
+                gameSpeed = gameSpeed,
+                isPaused = isPaused,
+                matchResult = matchResult,
+                towers = towers,
+                enemies = enemies,
+                activeBosses = activeBosses,
+            }
+
+            self._lastSnapshot = snapshot
+            self:_dispatchDiffEvents(snapshot)
+            return snapshot
+        end
+
+        function StateScanner:_dispatchDiffEvents(snapshot)
+            local bus = self._eventBus
+
+            if self._lastWave ~= nil and snapshot.wave ~= self._lastWave then
+                local oldWave = self._lastWave
+                self._lastWave = snapshot.wave
+                if bus then
+                    bus:emit("game:wave_changed", {
+                        oldWave = oldWave,
+                        newWave = snapshot.wave,
+                        timestamp = snapshot.timestamp,
+                    })
+                end
+            elseif self._lastWave == nil then
+                self._lastWave = snapshot.wave
+            end
+
+            local currentBossMap = {}
+            for i = 1, #snapshot.activeBosses do
+                local boss = snapshot.activeBosses[i]
+                currentBossMap[boss.id] = boss
+                if not self._knownBosses[boss.id] then
+                    self._knownBosses[boss.id] = boss.name
+                    if bus then
+                        bus:emit("game:boss_spawned", {
+                            boss = boss,
+                            wave = snapshot.wave,
+                        })
+                    end
+                end
+            end
+            for bossId, bossName in pairs(self._knownBosses) do
+                if not currentBossMap[bossId] then
+                    self._knownBosses[bossId] = nil
+                    if bus then
+                        bus:emit("game:boss_defeated", {
+                            bossId = bossId,
+                            name = bossName,
+                            wave = snapshot.wave,
+                        })
+                    end
+                end
+            end
+
+            local currentControlled = nil
+            local currentStunned = {}
+            for i = 1, #snapshot.towers do
+                local t = snapshot.towers[i]
+                if t.isControlled and currentControlled == nil then
+                    currentControlled = t
+                end
+                if t.isStunned then
+                    currentStunned[t.id] = true
+                    if not self._knownStunned[t.id] then
+                        if bus then
+                            bus:emit("game:tower_stunned", { tower = t })
+                        end
+                    end
+                end
+            end
+            self._knownStunned = currentStunned
+
+            local currentCtrlId = currentControlled and currentControlled.id or nil
+            if currentCtrlId ~= self._lastControlledId then
+                local prevId = self._lastControlledId
+                self._lastControlledId = currentCtrlId
+                if bus then
+                    bus:emit("game:control_changed", {
+                        previousId = prevId,
+                        currentTower = currentControlled,
+                    })
+                end
+            end
+
+            if snapshot.matchResult ~= "ongoing" and self._lastMatchResult == "ongoing" then
+                self._lastMatchResult = snapshot.matchResult
+                if bus then
+                    bus:emit("game:match_ended", {
+                        result = snapshot.matchResult,
+                        wave = snapshot.wave,
+                    })
+                end
+            elseif snapshot.matchResult == "ongoing" then
+                self._lastMatchResult = "ongoing"
+            end
+        end
+
+        --- Returns the latest cached snapshot (running an initial scan if needed).
+        --- @return table
+        function StateScanner:getSnapshot()
+            if not self._lastSnapshot then
+                return self:scan()
+            end
+            return self._lastSnapshot
+        end
+
+        --------------------------------------------------------------------------------
+        -- Tactical & Spatial Query APIs
+        --------------------------------------------------------------------------------
+
+        function StateScanner:getMyTowers(filterFn)
+            local snap = self:getSnapshot()
+            local result = {}
+            for i = 1, #snap.towers do
+                local t = snap.towers[i]
+                if t.isOwnedByLocal then
+                    if filterFn == nil or filterFn(t) then
+                        result[#result + 1] = t
+                    end
+                end
+            end
+            return result
+        end
+
+        function StateScanner:getControllableTowers()
+            return self:getMyTowers(function(t)
+                return t.isControllable == true
+            end)
+        end
+
+        function StateScanner:getControlledTower()
+            local snap = self:getSnapshot()
+            for i = 1, #snap.towers do
+                local t = snap.towers[i]
+                if t.isControlled then
+                    return t
+                end
+            end
+            return nil
+        end
+
+        --- Finds living enemies within spherical range and optional forward attack cone.
+        --- @param originPos table|userdata { x, y, z } or Vector3
+        --- @param range number
+        --- @param forwardDir table|userdata|nil Optional forward vector
+        --- @param coneAngleDeg number|nil Full cone angle in degrees (e.g., 15 or 35)
+        --- @return table matchingEnemies
+        function StateScanner:getEnemiesInRange(originPos, range, forwardDir, coneAngleDeg)
+            local origin = extractVec3(originPos)
+            if not origin or type(range) ~= "number" or range < 0 then
+                return {}
+            end
+
+            local useCone = false
+            local fx, fy, fz = 0, 0, 0
+            local cosHalfAngle = -1
+            if forwardDir ~= nil and type(coneAngleDeg) == "number" and coneAngleDeg < 360 then
+                local fv = extractVec3(forwardDir)
+                if fv then
+                    local flen = math.sqrt(fv.x * fv.x + fv.y * fv.y + fv.z * fv.z)
+                    if flen > 1e-6 then
+                        fx = fv.x / flen
+                        fy = fv.y / flen
+                        fz = fv.z / flen
+                        cosHalfAngle = math.cos(math.rad(coneAngleDeg * 0.5))
+                        useCone = true
+                    end
+                end
+            end
+
+            local snap = self:getSnapshot()
+            local rangeSq = range * range
+            local results = {}
+
+            for i = 1, #snap.enemies do
+                local enemy = snap.enemies[i]
+                if enemy.hp == nil or enemy.hp > 0 then
+                    local ep = extractVec3(enemy.position)
+                    if ep then
+                        local dx = ep.x - origin.x
+                        local dy = ep.y - origin.y
+                        local dz = ep.z - origin.z
+                        local distSq = dx * dx + dy * dy + dz * dz
+                        if distSq <= rangeSq + 1e-6 then
+                            local inCone = true
+                            if useCone and distSq > 1e-9 then
+                                local dist = math.sqrt(distSq)
+                                local dot = (dx * fx + dy * fy + dz * fz) / dist
+                                if dot < cosHalfAngle - 1e-6 then
+                                    inCone = false
+                                end
+                            end
+                            if inCone then
+                                results[#results + 1] = enemy
+                            end
+                        end
+                    end
+                end
+            end
+
+            return results
+        end
+
+        return StateScanner
+    end
+
     -- Module: init
     __MODULES["init"] = function(Import)
         --- Skibi Defense Automation Suite - Entrypoint & Hot-Reload Bootstrapper.
@@ -2078,19 +4309,19 @@ local function __SKIBI_DEFENSE_BUNDLE__()
         local Logger = Import("core/logger")
         local EventBus = Import("core/event_bus")
         local Config = Import("core/config")
+        local Constants = Import("game/constants")
+        local StateScanner = Import("game/state_scanner")
+        local ActionBridge = Import("game/action_bridge")
 
         local App = {}
         App.__index = App
 
         App.Name = "SkibiDefense"
-        App.Version = "0.1.0"
+        App.Version = "0.2.0"
 
-        --- Known Skibi Defense PlaceIds (Lobby / Match sub-places can be extended here).
+        --- Known Skibi Defense PlaceIds imported from game/constants.
         --- PlaceId 0 represents offline / Roblox Studio testing environments.
-        App.SupportedPlaceIds = {
-            [15444929588] = "Skibi Defense Lobby",
-            [15860930970] = "Skibi Defense Match",
-        }
+        App.SupportedPlaceIds = Constants.SupportedPlaceIds
 
         --- Checks whether a PlaceId is allowed under current options.
         --- @param placeId number
@@ -2171,17 +4402,43 @@ local function __SKIBI_DEFENSE_BUNDLE__()
             local devMode = bootOpts.devMode == true or genv.__SKIBI_DEFENSE_DEV == true or config:get("general.debugMode", false)
             local placeId = Env.GetPlaceId()
 
+            -- Step 6: Initialize Game Layer (Constants, StateScanner, ActionBridge)
+            local scanner = StateScanner.new({
+                env = Env,
+                logger = logger,
+                eventBus = eventBus,
+                config = config,
+                constants = Constants,
+            })
+
+            local bridge = ActionBridge.new({
+                env = Env,
+                logger = logger,
+                eventBus = eventBus,
+                config = config,
+                constants = Constants,
+                scanner = scanner,
+            })
+
+            eventBus:addCleanup(function()
+                bridge:destroy()
+            end, "action_bridge_cleanup")
+
             local self = setmetatable({
                 Name = App.Name,
                 Version = App.Version,
                 PlaceId = placeId,
                 DevMode = devMode,
                 StrictPlaceCheck = bootOpts.strictPlaceCheck == true,
+                AutoScan = bootOpts.autoScan ~= false,
                 State = "initialized",
                 Env = Env,
                 Logger = logger,
                 EventBus = eventBus,
                 Config = config,
+                Constants = Constants,
+                Scanner = scanner,
+                Bridge = bridge,
             }, App)
 
             Env.SetInstance(self)
@@ -2209,6 +4466,14 @@ local function __SKIBI_DEFENSE_BUNDLE__()
             end
 
             self.State = "running"
+
+            if self.AutoScan and self.Scanner and self.EventBus then
+                local interval = self.Config and self.Config:get("scanner.interval", 0.25) or 0.25
+                self.EventBus:startLoop(interval, function()
+                    self.Scanner:scan()
+                end, "state_scanner_loop")
+            end
+
             self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
             self.EventBus:emit("app:started", {
                 version = self.Version,
@@ -2230,6 +4495,12 @@ local function __SKIBI_DEFENSE_BUNDLE__()
 
             if self.EventBus and not self.EventBus:isDestroyed() then
                 self.EventBus:emit("app:unloading", { version = self.Version })
+            end
+
+            if self.Bridge then
+                pcall(function()
+                    self.Bridge:destroy()
+                end)
             end
 
             if self.Config and self.Config:get("general.autoSave", true) then

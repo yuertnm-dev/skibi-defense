@@ -6,6 +6,162 @@ local MockRoblox = {}
 local unpackFn = table.unpack or unpack
 
 --------------------------------------------------------------------------------
+-- Mock Vector3 & CFrame
+--------------------------------------------------------------------------------
+
+local Vector3MT = {}
+Vector3MT.__index = function(self, key)
+    if key == "Magnitude" then
+        return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+    elseif key == "Unit" then
+        local mag = math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+        if mag <= 1e-9 then
+            return MockRoblox.Vector3.new(0, 0, 0)
+        end
+        return MockRoblox.Vector3.new(self.X / mag, self.Y / mag, self.Z / mag)
+    elseif key == "Dot" then
+        return function(a, b)
+            return a.X * b.X + a.Y * b.Y + a.Z * b.Z
+        end
+    end
+    return rawget(self, key)
+end
+Vector3MT.__sub = function(a, b)
+    return MockRoblox.Vector3.new(a.X - b.X, a.Y - b.Y, a.Z - b.Z)
+end
+Vector3MT.__add = function(a, b)
+    return MockRoblox.Vector3.new(a.X + b.X, a.Y + b.Y, a.Z + b.Z)
+end
+
+MockRoblox.Vector3 = {}
+function MockRoblox.Vector3.new(x, y, z)
+    return setmetatable({
+        X = x or 0,
+        Y = y or 0,
+        Z = z or 0,
+    }, Vector3MT)
+end
+
+MockRoblox.CFrame = {}
+function MockRoblox.CFrame.new(x, y, z)
+    local pos = MockRoblox.Vector3.new(x or 0, y or 0, z or 0)
+    return {
+        Position = pos,
+        X = pos.X,
+        Y = pos.Y,
+        Z = pos.Z,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- Mock Instance Tree
+--------------------------------------------------------------------------------
+
+local function createInstance(className, name, props)
+    local inst = {
+        ClassName = className or "Folder",
+        Name = name or "Instance",
+        Parent = nil,
+        _children = {},
+        _attributes = {},
+    }
+
+    if type(props) == "table" then
+        for k, v in pairs(props) do
+            inst[k] = v
+        end
+    end
+
+    function inst:AddChild(child)
+        child.Parent = self
+        self._children[#self._children + 1] = child
+        return child
+    end
+
+    function inst:RemoveChild(child)
+        for i = 1, #self._children do
+            if self._children[i] == child then
+                table.remove(self._children, i)
+                child.Parent = nil
+                return true
+            end
+        end
+        return false
+    end
+
+    function inst:GetChildren()
+        local copy = {}
+        for i = 1, #self._children do
+            copy[i] = self._children[i]
+        end
+        return copy
+    end
+
+    function inst:GetDescendants()
+        local out = {}
+        local function collect(node)
+            for i = 1, #node._children do
+                local c = node._children[i]
+                out[#out + 1] = c
+                collect(c)
+            end
+        end
+        collect(self)
+        return out
+    end
+
+    function inst:FindFirstChild(targetName, recursive)
+        for i = 1, #self._children do
+            local c = self._children[i]
+            if c.Name == targetName then
+                return c
+            end
+        end
+        if recursive then
+            for i = 1, #self._children do
+                local found = self._children[i]:FindFirstChild(targetName, true)
+                if found then
+                    return found
+                end
+            end
+        end
+        return nil
+    end
+
+    function inst:SetAttribute(k, v)
+        self._attributes[k] = v
+    end
+
+    function inst:GetAttribute(k)
+        return self._attributes[k]
+    end
+
+    function inst:GetFullName()
+        local parts = {}
+        local cur = self
+        while cur ~= nil do
+            table.insert(parts, 1, cur.Name)
+            cur = cur.Parent
+        end
+        return table.concat(parts, ".")
+    end
+
+    function inst:GetPivot()
+        if self.CFrame then
+            return self.CFrame
+        end
+        if self.Position then
+            return MockRoblox.CFrame.new(self.Position.X or self.Position.x or 0, self.Position.Y or self.Position.y or 0, self.Position.Z or self.Position.z or 0)
+        end
+        return MockRoblox.CFrame.new(0, 0, 0)
+    end
+
+    return inst
+end
+
+MockRoblox.createInstance = createInstance
+
+--------------------------------------------------------------------------------
 -- Mock Signal & Connection (RBXScriptSignal / RBXScriptConnection)
 --------------------------------------------------------------------------------
 
@@ -68,7 +224,7 @@ MockRoblox.createSignal = createSignal
 local function createTaskScheduler()
     local scheduler = {
         _now = 0,
-        _sleeping = {}, -- { { co = thread, wakeAt = number, cancelled = false } }
+        _sleeping = {},
         _cancelled = {},
     }
 
@@ -197,18 +353,9 @@ local function createExecutorFS()
     api._folders = folders
     api._files = files
 
-    api.isfolder = function(p)
-        return folders[norm(p)] == true
-    end
-
-    api.makefolder = function(p)
-        folders[norm(p)] = true
-    end
-
-    api.isfile = function(p)
-        return files[norm(p)] ~= nil
-    end
-
+    api.isfolder = function(p) return folders[norm(p)] == true end
+    api.makefolder = function(p) folders[norm(p)] = true end
+    api.isfile = function(p) return files[norm(p)] ~= nil end
     api.readfile = function(p)
         local key = norm(p)
         if files[key] == nil then
@@ -216,11 +363,7 @@ local function createExecutorFS()
         end
         return files[key]
     end
-
-    api.writefile = function(p, content)
-        files[norm(p)] = tostring(content)
-    end
-
+    api.writefile = function(p, content) files[norm(p)] = tostring(content) end
     api.delfile = function(p)
         local key = norm(p)
         if files[key] == nil then
@@ -228,7 +371,6 @@ local function createExecutorFS()
         end
         files[key] = nil
     end
-
     api.listfiles = function(p)
         local prefix = norm(p) .. "/"
         local plen = #prefix
@@ -265,14 +407,14 @@ local MANAGED_GLOBALS = {
     "listfiles",
     "firesignal",
     "hookmetamethod",
+    "getnamecallmethod",
+    "Vector3",
+    "CFrame",
     "Import",
 }
 
 local savedGlobals = nil
 
---- Installs a clean mock Roblox environment into _G.
---- @param opts table|nil { placeId, withExecutorFS, withHttpService, withVirtualInput, withFiresignal }
---- @return table context { genv, scheduler, fs, game }
 function MockRoblox.install(opts)
     opts = opts or {}
 
@@ -284,10 +426,12 @@ function MockRoblox.install(opts)
         end
     end
 
-    -- Reset managed globals first
     for i = 1, #MANAGED_GLOBALS do
         _G[MANAGED_GLOBALS[i]] = nil
     end
+
+    _G.Vector3 = MockRoblox.Vector3
+    _G.CFrame = MockRoblox.CFrame
 
     local genv = {}
     _G.getgenv = function()
@@ -297,9 +441,95 @@ function MockRoblox.install(opts)
     local taskLib, scheduler = createTaskScheduler()
     _G.task = taskLib
 
-    local services = {}
+    -- Namecall hook simulation for Remote Sniffer tests
+    local currentMethod = nil
+    local originalNamecall = function(target, ...)
+        if currentMethod == "FireServer" and type(target._rawFireServer) == "function" then
+            return target._rawFireServer(target, ...)
+        elseif currentMethod == "InvokeServer" and type(target._rawInvokeServer) == "function" then
+            return target._rawInvokeServer(target, ...)
+        end
+        return nil
+    end
+    local hookState = {
+        originalNamecall = originalNamecall,
+        currentNamecall = originalNamecall,
+    }
+
+    local function createRemoteEvent(name)
+        local rem = createInstance("RemoteEvent", name)
+        rem.calls = {}
+        rem._rawFireServer = function(self, ...)
+            self.calls[#self.calls + 1] = { n = select("#", ...), ... }
+        end
+        function rem:FireServer(...)
+            local prev = currentMethod
+            currentMethod = "FireServer"
+            local ok, res = pcall(hookState.currentNamecall, self, ...)
+            currentMethod = prev
+            if not ok then
+                error(res, 0)
+            end
+            return res
+        end
+        return rem
+    end
+
+    local function createRemoteFunction(name, handler)
+        local rem = createInstance("RemoteFunction", name)
+        rem.calls = {}
+        rem._rawInvokeServer = function(self, ...)
+            self.calls[#self.calls + 1] = { n = select("#", ...), ... }
+            if type(handler) == "function" then
+                return handler(...)
+            end
+            return true
+        end
+        function rem:InvokeServer(...)
+            local prev = currentMethod
+            currentMethod = "InvokeServer"
+            local ok, res = pcall(hookState.currentNamecall, self, ...)
+            currentMethod = prev
+            if not ok then
+                error(res, 0)
+            end
+            return res
+        end
+        return rem
+    end
+
+    -- Services: Workspace, ReplicatedStorage, Players, VirtualInputManager, VirtualUser
+    local workspace = createInstance("Workspace", "Workspace")
+    local replicatedStorage = createInstance("ReplicatedStorage", "ReplicatedStorage")
+    local players = createInstance("Players", "Players")
+    local localPlayer = createInstance("Player", opts.playerName or "LocalTester", {
+        UserId = opts.userId or 1001,
+    })
+    local playerGui = createInstance("PlayerGui", "PlayerGui")
+    localPlayer:AddChild(playerGui)
+    localPlayer.PlayerGui = playerGui
+    players.LocalPlayer = localPlayer
+
+    local inputLog = {
+        keys = {},
+        clicks = {},
+    }
+    local services = {
+        Workspace = workspace,
+        ReplicatedStorage = replicatedStorage,
+        Players = players,
+    }
+
     if opts.withVirtualInput ~= false then
-        services.VirtualInputManager = { Name = "VirtualInputManager" }
+        services.VirtualInputManager = {
+            Name = "VirtualInputManager",
+            SendKeyEvent = function(_, isDown, keyCode, _isRepeated, _target)
+                inputLog.keys[#inputLog.keys + 1] = { isDown = isDown, key = tostring(keyCode) }
+            end,
+            SendMouseButtonEvent = function(_, x, y, btn, isDown)
+                inputLog.clicks[#inputLog.clicks + 1] = { x = x, y = y, button = btn, isDown = isDown }
+            end,
+        }
         services.VirtualUser = { Name = "VirtualUser" }
     end
     if opts.withHttpService then
@@ -327,7 +557,25 @@ function MockRoblox.install(opts)
     end
 
     if opts.withFiresignal then
-        _G.firesignal = function() end
+        _G.firesignal = function(sig)
+            if sig and type(sig.Fire) == "function" then
+                sig:Fire()
+            end
+        end
+    end
+
+    if opts.withHookMetamethod then
+        _G.getnamecallmethod = function()
+            return currentMethod
+        end
+        _G.hookmetamethod = function(_obj, metamethod, newFn)
+            if metamethod ~= "__namecall" then
+                error("Mock hookmetamethod only supports __namecall", 0)
+            end
+            local prev = hookState.currentNamecall
+            hookState.currentNamecall = newFn
+            return prev
+        end
     end
 
     return {
@@ -335,10 +583,19 @@ function MockRoblox.install(opts)
         scheduler = scheduler,
         fs = fsApi,
         game = mockGame,
+        workspace = workspace,
+        replicatedStorage = replicatedStorage,
+        players = players,
+        localPlayer = localPlayer,
+        playerGui = playerGui,
+        inputLog = inputLog,
+        hookState = hookState,
+        createInstance = createInstance,
+        createRemoteEvent = createRemoteEvent,
+        createRemoteFunction = createRemoteFunction,
     }
 end
 
---- Restores original globals.
 function MockRoblox.reset()
     if savedGlobals then
         for i = 1, #MANAGED_GLOBALS do
@@ -349,9 +606,6 @@ function MockRoblox.reset()
     end
 end
 
---- Creates a fresh Import(name) loader pointing to srcRoot (default "src").
---- @param srcRoot string|nil
---- @return function
 function MockRoblox.createImport(srcRoot)
     local root = (srcRoot or "src"):gsub("/+$", "")
     local cache = {}

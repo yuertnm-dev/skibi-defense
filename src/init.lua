@@ -5,19 +5,19 @@ local Env = Import("core/env")
 local Logger = Import("core/logger")
 local EventBus = Import("core/event_bus")
 local Config = Import("core/config")
+local Constants = Import("game/constants")
+local StateScanner = Import("game/state_scanner")
+local ActionBridge = Import("game/action_bridge")
 
 local App = {}
 App.__index = App
 
 App.Name = "SkibiDefense"
-App.Version = "0.1.0"
+App.Version = "0.2.0"
 
---- Known Skibi Defense PlaceIds (Lobby / Match sub-places can be extended here).
+--- Known Skibi Defense PlaceIds imported from game/constants.
 --- PlaceId 0 represents offline / Roblox Studio testing environments.
-App.SupportedPlaceIds = {
-    [15444929588] = "Skibi Defense Lobby",
-    [15860930970] = "Skibi Defense Match",
-}
+App.SupportedPlaceIds = Constants.SupportedPlaceIds
 
 --- Checks whether a PlaceId is allowed under current options.
 --- @param placeId number
@@ -98,17 +98,43 @@ function App.bootstrap(opts)
     local devMode = bootOpts.devMode == true or genv.__SKIBI_DEFENSE_DEV == true or config:get("general.debugMode", false)
     local placeId = Env.GetPlaceId()
 
+    -- Step 6: Initialize Game Layer (Constants, StateScanner, ActionBridge)
+    local scanner = StateScanner.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        constants = Constants,
+    })
+
+    local bridge = ActionBridge.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        constants = Constants,
+        scanner = scanner,
+    })
+
+    eventBus:addCleanup(function()
+        bridge:destroy()
+    end, "action_bridge_cleanup")
+
     local self = setmetatable({
         Name = App.Name,
         Version = App.Version,
         PlaceId = placeId,
         DevMode = devMode,
         StrictPlaceCheck = bootOpts.strictPlaceCheck == true,
+        AutoScan = bootOpts.autoScan ~= false,
         State = "initialized",
         Env = Env,
         Logger = logger,
         EventBus = eventBus,
         Config = config,
+        Constants = Constants,
+        Scanner = scanner,
+        Bridge = bridge,
     }, App)
 
     Env.SetInstance(self)
@@ -136,6 +162,14 @@ function App:start()
     end
 
     self.State = "running"
+
+    if self.AutoScan and self.Scanner and self.EventBus then
+        local interval = self.Config and self.Config:get("scanner.interval", 0.25) or 0.25
+        self.EventBus:startLoop(interval, function()
+            self.Scanner:scan()
+        end, "state_scanner_loop")
+    end
+
     self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
     self.EventBus:emit("app:started", {
         version = self.Version,
@@ -157,6 +191,12 @@ function App:unload()
 
     if self.EventBus and not self.EventBus:isDestroyed() then
         self.EventBus:emit("app:unloading", { version = self.Version })
+    end
+
+    if self.Bridge then
+        pcall(function()
+            self.Bridge:destroy()
+        end)
     end
 
     if self.Config and self.Config:get("general.autoSave", true) then
