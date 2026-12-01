@@ -1,0 +1,29 @@
+# MCP & internal trash (strictly ignored)
+.mcp-trash/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python / Tooling cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Temp & local secrets
+*.tmp
+*.bak
+*.log
+.env
+.env.*
+
+# Note: .handoff/ and dist/ are intentionally NOT ignored
+# - .handoff/ is used for cloud-sync task dispatch & reports
+# - dist/ provides ready-to-use bundled script for Roblox loadstring
+!.handoff/
+!dist/
