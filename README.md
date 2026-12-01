@@ -7,7 +7,7 @@
 - **核心工程底座（Round #1，已完成）**：执行器环境探测与降级（`getgenv` / 文件系统内存回退 / 纯 Lua JSON）、分级日志与环形缓冲、Pub/Sub 事件总线与 Janitor 生命周期防泄漏、多 Profile 配置持久化（含深合并与损坏恢复）、热重载自动卸载与零依赖单文件打包。
 - **战场感知与双通道桥接（Round #2，已完成）**：游戏常量与 Boss/可控单位特征库（`constants`）、大数解析与实时战场快照/空间锥角查询/差分事件流（`state_scanner`）、Remote 优先 + 按键回退双通道执行器、操控态安全守卫与可还原的轻量 Remote 嗅探器（`action_bridge`）。
 - **技能调度与可控单位 AI（Round #3，已完成）**：多维条件精细化技能调度与控制链错峰防重叠（`skill_scheduler`）、可操控单位自动上下机/多策略索敌/锚点走位/窄锥角门控连招与无感让行挂起恢复（`unit_controller`）。
-- **智能宏与全自动挂机（Round #4，规划中）**：塔防宏录制/回放引擎、全自动刷图循环与性能优化。
+- **智能宏与全自动挂机（Round #4，已完成）**：双源塔防宏录制与地图相对坐标自适应回放、可控单位无感让行联动、无宏智能经济运营（`macro_engine`），以及全自动选图/智能跳波保护/自动重开跨局重置/Anti-AFK/Low-GFX 压制还原与战报 Webhook（`match_automation`）。
 - **交互式悬浮 UI（Round #5，规划中）**：多标签页悬浮控制面板、预设联动与实时日志调试控制台。
 
 ## 目录结构
@@ -32,7 +32,9 @@ skibi-defense/
 │   │   └── action_bridge.lua     # Remote 优先 + 输入回退双通道、操控守卫与轻量嗅探器
 │   └── modules/
 │       ├── skill_scheduler.lua   # 多维条件技能调度、波次表达式解析、链式错峰锁与预设模板
-│       └── unit_controller.lua   # 可控单位自动上下机、多策略索敌、锚点走位、窄锥角门控与让行挂起
+│       ├── unit_controller.lua   # 可控单位自动上下机、多策略索敌、锚点走位、窄锥角门控与让行挂起
+│       ├── macro_engine.lua      # 塔防宏录制/JSON 持久化、相对锚点自适应回放与智能经济运营
+│       └── match_automation.lua  # 自动投票、智能跳波保护、自动重开重置、Anti-AFK、Low-GFX 与战报 Webhook
 ├── tests/
 │   ├── mock_roblox.lua           # 离线 Roblox 模拟环境（Signal/Task/FS/getgenv）
 │   └── run_tests.lua             # 离线自动化单元测试套件（源码 + 打包产物）

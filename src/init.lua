@@ -10,12 +10,14 @@ local StateScanner = Import("game/state_scanner")
 local ActionBridge = Import("game/action_bridge")
 local SkillScheduler = Import("modules/skill_scheduler")
 local UnitController = Import("modules/unit_controller")
+local MacroEngine = Import("modules/macro_engine")
+local MatchAutomation = Import("modules/match_automation")
 
 local App = {}
 App.__index = App
 
 App.Name = "SkibiDefense"
-App.Version = "0.3.0"
+App.Version = "0.4.0"
 
 --- Known Skibi Defense PlaceIds imported from game/constants.
 --- PlaceId 0 represents offline / Roblox Studio testing environments.
@@ -139,11 +141,37 @@ function App.bootstrap(opts)
         bridge = bridge,
     })
 
+    -- Step 8: Initialize Macro Engine & Match Automation Modules
+    local macroEngine = MacroEngine.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        constants = Constants,
+        scanner = scanner,
+        bridge = bridge,
+        unitController = unitController,
+    })
+
+    local matchAutomation = MatchAutomation.new({
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        scanner = scanner,
+        bridge = bridge,
+        skillScheduler = skillScheduler,
+        macroEngine = macroEngine,
+        unitController = unitController,
+    })
+
     eventBus:addCleanup(function()
+        matchAutomation:destroy()
+        macroEngine:destroy()
         skillScheduler:destroy()
         unitController:destroy()
         bridge:destroy()
-    end, "combat_and_bridge_cleanup")
+    end, "combat_macro_automation_and_bridge_cleanup")
 
     local self = setmetatable({
         Name = App.Name,
@@ -162,6 +190,8 @@ function App.bootstrap(opts)
         Bridge = bridge,
         SkillScheduler = skillScheduler,
         UnitController = unitController,
+        MacroEngine = macroEngine,
+        MatchAutomation = matchAutomation,
     }, App)
 
     Env.SetInstance(self)
@@ -203,6 +233,12 @@ function App:start()
     if self.UnitController then
         self.UnitController:start()
     end
+    if self.MacroEngine then
+        self.MacroEngine:start()
+    end
+    if self.MatchAutomation then
+        self.MatchAutomation:start()
+    end
 
     self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
     self.EventBus:emit("app:started", {
@@ -225,6 +261,18 @@ function App:unload()
 
     if self.EventBus and not self.EventBus:isDestroyed() then
         self.EventBus:emit("app:unloading", { version = self.Version })
+    end
+
+    if self.MatchAutomation then
+        pcall(function()
+            self.MatchAutomation:destroy()
+        end)
+    end
+
+    if self.MacroEngine then
+        pcall(function()
+            self.MacroEngine:destroy()
+        end)
     end
 
     if self.SkillScheduler then

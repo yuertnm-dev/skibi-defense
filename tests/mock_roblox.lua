@@ -408,6 +408,10 @@ local MANAGED_GLOBALS = {
     "firesignal",
     "hookmetamethod",
     "getnamecallmethod",
+    "request",
+    "http_request",
+    "syn",
+    "fluxus",
     "Vector3",
     "CFrame",
     "Import",
@@ -504,6 +508,7 @@ function MockRoblox.install(opts)
     local players = createInstance("Players", "Players")
     local localPlayer = createInstance("Player", opts.playerName or "LocalTester", {
         UserId = opts.userId or 1001,
+        Idled = createSignal(),
     })
     local playerGui = createInstance("PlayerGui", "PlayerGui")
     localPlayer:AddChild(playerGui)
@@ -513,7 +518,9 @@ function MockRoblox.install(opts)
     local inputLog = {
         keys = {},
         clicks = {},
+        antiAfk = {},
     }
+    local httpRequests = {}
     local services = {
         Workspace = workspace,
         ReplicatedStorage = replicatedStorage,
@@ -530,7 +537,15 @@ function MockRoblox.install(opts)
                 inputLog.clicks[#inputLog.clicks + 1] = { x = x, y = y, button = btn, isDown = isDown }
             end,
         }
-        services.VirtualUser = { Name = "VirtualUser" }
+        services.VirtualUser = {
+            Name = "VirtualUser",
+            CaptureController = function()
+                inputLog.antiAfk[#inputLog.antiAfk + 1] = { action = "CaptureController" }
+            end,
+            ClickButton2 = function(_, pos)
+                inputLog.antiAfk[#inputLog.antiAfk + 1] = { action = "ClickButton2", pos = pos }
+            end,
+        }
     end
     if opts.withHttpService then
         services.HttpService = opts.httpServiceMock
@@ -578,6 +593,27 @@ function MockRoblox.install(opts)
         end
     end
 
+    if opts.withHttpRequest then
+        local handler = opts.httpRequestHandler
+        local reqFn = function(req)
+            httpRequests[#httpRequests + 1] = req
+            if type(handler) == "function" then
+                return handler(req)
+            end
+            return { StatusCode = 200, Success = true, Body = "ok" }
+        end
+        local provider = opts.httpRequestProvider or "request"
+        if provider == "request" then
+            _G.request = reqFn
+        elseif provider == "http_request" then
+            _G.http_request = reqFn
+        elseif provider == "syn" then
+            _G.syn = { request = reqFn }
+        elseif provider == "fluxus" then
+            _G.fluxus = { request = reqFn }
+        end
+    end
+
     return {
         genv = genv,
         scheduler = scheduler,
@@ -589,6 +625,7 @@ function MockRoblox.install(opts)
         localPlayer = localPlayer,
         playerGui = playerGui,
         inputLog = inputLog,
+        httpRequests = httpRequests,
         hookState = hookState,
         createInstance = createInstance,
         createRemoteEvent = createRemoteEvent,

@@ -1,77 +1,28 @@
-Round: #3
+Round: #4
 
-# Round #3 完工报告：《Skibi Defense》多维精细化技能调度引擎与可操控单位自动战斗 AI
+# Round #4 完工报告：智能塔防宏引擎、辅助经济运营与全自动刷图挂机系统
 
-## 1. 本轮变更文件清单
+## 1. 交付摘要
+本轮完成 `v0.4.0` 智能塔防宏录制/回放引擎、无宏智能经济运营与全自动刷图挂机闭环，所有源码与打包产物均严格保持 Lua 5.1 + Roblox Luau 双兼容并通过离线全量测试与确定性打包校验。
 
-全部变更严格限定于 `.handoff/brief.md` 允许路径内，未触碰 `.mcp-trash/`：
+## 2. 变更文件清单（均在 Allowed Paths 内）
+- `src/core/env.lua`：新增执行器 HTTP 探测（`request` / `http_request` / `syn.request` / `fluxus.request` / `http.request`），在 `Env.ProbeCapabilities()` 中补充 `httpRequest` 标记，并提供安全封装 `Env.HttpRequest(reqTable)`（不支持时返回 `false, "http request not supported"`）。
+- `src/core/config.lua`：在保留 `macro` 与 `automation` 原有默认键基础上，补充 `loopMacro`、`maxRetries`、`retryBackoffSec`、`autoUpgrade`、`prioritizeEconomy`、`unitLevelCaps`、`unlockCapsAtWave`、`autoSellEconomyWave`、`stopSkipOnBoss`、`noSkipWaves`、`minBaseHpPercentToSkip`、`targetSpeed`、`endActionDelaySec`、`lowGfx`、`webhookUrl` 默认配置。
+- `src/modules/macro_engine.lua`（新增）：
+  - 宏持久化管理（`SkibiDefense/macros/<name>.json`）：`listMacros`、`saveMacro`、`loadMacro`、`deleteMacro`、`exportMacroJSON`、`importMacroJSON`。
+  - 双源录制器（`startRecording`、`stopRecording`、`recordStep`、`captureSnapshotDiff`）：自动差分捕获 `place` / `upgrade` / `target` / `sell`，相对 `Scanner:getMapAnchor()` 归一化 `{ dx, dy, dz }`（保留原始世界坐标兜底），自动分配并追踪 `towerTag`（`T1`, `T2`, ...）。
+  - 自适应波次 + 金钱双门控非阻塞回放器（`startPlayback`、`pausePlayback`、`resumePlayback`、`stopPlayback`、`restartPlayback`、`getStatus`、`tick`）：支持波内延迟倍率缩放、跨局 `towerTag` 映射与位置邻近兜底、失败退避重试与超限跳过防死锁，执行放塔/升级/出售/改目标时自动调用 `UnitController:withControlSuspended(...)` 无感让行下机再恢复操控。
+  - 无宏智能经济运营（`runEconomyTick`）：支持 `prioritizeEconomy` 经济塔优先、`unitLevelCaps` 锁级（如 `DJ Woman` Lv.1）与 `unlockCapsAtWave` 到波解锁、`autoSellEconomyWave` 尾波自动出售经济塔。
+- `src/modules/match_automation.lua`（新增）：
+  - 全自动对局流程：自动选图/选难度投票（单局去重+节流）、智能跳波（`stopSkipOnBoss`、`noSkipWaves` 复用 `SkillScheduler.parseWaveSpec`、`minBaseHpPercentToSkip`）、自动倍速维持（`targetSpeed`）。
+  - 非阻塞结算延迟重开/回大厅与跨局状态重置闭环：检测新局开始后自动重置单局标记、调用 `SkillScheduler:resetRuntimeState()`，并在 `loopMacro == true` 时触发 `MacroEngine:restartPlayback()`。
+  - Anti-AFK（监听 `Players.LocalPlayer.Idled` + 周期保活兜底）、Low-GFX 特效压制与幂等还原（`setLowGfx` 覆盖 `ParticleEmitter`/`Trail`/`Beam`/`Explosion`/`Fire`/`Smoke`/`Sparkles` 并在关闭或 `unload()` 时还原原始 `Enabled`）、战报统计（`getSessionStats`）及可选 Webhook 通知（异常仅打 `WARN`，绝不中断挂机）。
+- `src/init.lua`：升级 `App.Version = "0.4.0"`，实例化并挂载 `App.MacroEngine` 与 `App.MatchAutomation`，接入 `App:start()` 与 `App:unload()` 完整清理还原。
+- `tests/mock_roblox.lua` & `tests/run_tests.lua`：补充 `LocalPlayer.Idled`、`VirtualUser`、`syn.request` 等模拟能力，新增 5 组 Round #4 核心单元测试并升级单文件打包集成测试至 `v0.4.0`。
+- `dist/skibi_defense.lua` & `README.md`：更新 `v0.4.0` 单文件产物与文档说明。
 
-- `src/modules/skill_scheduler.lua` — 多维精细化技能调度引擎：
-  - **规则管理与配置同步**：实现 `addRule`、`updateRule`、`removeRule`、`setRuleEnabled`、`getRules`、`clearRules`、`syncFromConfig`，与 `Config` 的 `skillScheduler.rules` 双向同步；提供 `SkillScheduler.parseWaveSpec(spec)` 支持数组/集合及 `"10, 15, 20-25, 30"` 波次区间表达式。
-  - **目标塔筛选与前置校验**：支持 `unitName`（大小写不敏感匹配/别名/通配 `"*"`）、`towerId`、`minTowerLevel` 过滤，自动跳过 `isStunned == true`、实例冷却未就绪或本地冷却账本未到期单位。
-  - **多维条件评估器（`AND` / `OR`）**：支持 `waves`、`minWave`、`maxWave`、`everyNWaves`、`waveDelaySec`、`oncePerWave`、`requireBoss`、`bossNames`、`bossHpPercentMin`/`Max`、`requireBossShield`、`requireEnemyInRange`（+ `rangeOverride`）、`minEnemyCount`、`emergencyBaseHpPercent`、`minPathProgress`。
-  - **链式错峰防重叠（Chain Stagger）**：维护 `chainLocks[group] = now + chainDurationSec - chainBufferSec`，同类控制单位（如多台 *Ultimate Clockman* 时停链、*Clock Girl* 减速链）自动排队接力杜绝顶替浪费。
-  - **内置模板与事件联动**：`SkillScheduler.getPresetTemplates()` 提供 4 套开箱即用预设；非阻塞 `tick()` 结合定时循环及 `"game:wave_changed"` / `"game:boss_spawned"` 即时触发，成功释放派发 `"scheduler:skill_cast"`。
-- `src/modules/unit_controller.lua` — 可操控单位自动战斗 AI：
-  - **三种接管生命周期（`pilotMode`）**：完整实现 `"auto"`、`"boss_only"`（Boss 出现自动上机，全灭自动安全下机）与 `"manual_assist"`。
-  - **无感让行挂起恢复**：实现 `suspendControl(durationSec)`、`resumeControl()` 与 `withControlSuspended(fn)`，可在宏引擎或手动放塔/升级期间先退出操控态，回调完成后按实时战况平滑恢复操控。
-  - **多策略索敌与粘滞**：支持 `"boss_first"`、`"flying_first"`、`"strongest"`、`"closest_to_base"`/`"first"`、`"nearest"`、`"cluster_aoe"`（按 `aoeRadius` 计算最大聚怪核心），支持目标粘滞防抖及 Boss 出现高优抢占。
-  - **增益圈锚点走位与窄锥角门控**：支持 `"stationary"`（默认原地转向不离 Buff 圈）、`"leash_chase"`（限制在初始锚点 `leashRadius` 内）与 `"kite"`；针对 `15°`/`35°` 窄扇形角技能先调用 `driveControlledUnit` 对准朝向，满足射程与锥角夹角后才触发技能（全向/宽角技能可直接释放）。
-  - **优先级连招与大招保留**：按技能优先级排序轮转并独立记账 CD，支持 `saveUltForBoss`（冷却 `>= ultCooldownThreshold` 或标记 `isUltimate` 的大招仅对 Boss 倾泻），`isStunned` 自动暂停驱动；派发 `"controller:pilot_changed"`、`"controller:target_locked"`、`"controller:skill_used"`。
-- `src/game/constants.lua` — 为 `UnitCatalog` 补充可控单位技能默认 `priority` / `isUltimate` 及控制类技能默认 `duration`（`TimeStop = 10s`、`TimeSlow = 8s`），100% 向后兼容。
-- `src/core/config.lua` — 保留 `unitControl` 与 `skillScheduler` 原有默认键并补充 Round #3 新增默认项（`pilotMode = "boss_only"`、`movementMode = "stationary"`、`leashRadius = 80`、`aoeRadius = 120`、`saveUltForBoss = true`、`ultCooldownThreshold = 60`、`chainBufferSec = 0.3` 等）。
-- `src/init.lua` — 升级 `App.Version = "0.3.0"`，挂载 `App.SkillScheduler` 与 `App.UnitController`；`App:start()` 启动托管任务与事件监听，`App:unload()` 妥善销毁并退出脚本自动操控态。
-- `tests/run_tests.lua` — 扩充至 21 组离线单元测试（保留 Round #1/#2 全部 16 组用例并新增 5 组 Round #3 核心用例及 `v0.3.0` 单文件热重载集成测试）。
-- `README.md` — 更新 Round #3 完成状态与 `src/modules/` 目录结构。
-- `dist/skibi_defense.lua` — 确定性打包生成的 `v0.3.0` 单文件产物（10 个模块）。
-- `.handoff/report.md` — 本轮完工报告。
-
-## 2. 构建与测试验证输出摘要
-
-### 2.1 语法检查、打包校验与确定性验证
-```text
-$ luac -p src/init.lua src/core/*.lua src/game/*.lua src/modules/*.lua tests/*.lua dist/skibi_defense.lua
-(exit code 0)
-
-$ python3 tools/bundle.py --check
-[bundle] CHECK OK: 10 modules validated (entry=init, version=0.3.0, sha256=bb696f84d8da)
-
-$ python3 tools/bundle.py
-[bundle] Built dist/skibi_defense.lua (10 modules, 256794 bytes, version=0.3.0, sha256=bb696f84d8da)
-
-# 连续两次打包产物 SHA-256 完全一致：
-abd8e5a15e8cd5d016402a612106719c54b5d2cf16ec0d7aa6688cca08bf9153 == abd8e5a15e8cd5d016402a612106719c54b5d2cf16ec0d7aa6688cca08bf9153
-```
-
-### 2.2 离线单元测试（Lua 5.1.5）
-```text
-$ lua5.1 tests/run_tests.lua
-[PASS] env: memory filesystem fallback CRUD & path traversal protection
-[PASS] env: delegates to executor filesystem when available
-[PASS] env: pure Lua JSON encode/decode round-trip & malformed error handling
-[PASS] logger: level filtering, ring buffer capacity & subscriber isolation
-[PASS] event_bus: on, once, off, emit & safe mutation during emit
-[PASS] event_bus: destroy disconnects Roblox connections, stops loops & runs LIFO cleanups
-[PASS] config: deep merge, dot-path get/set, profile persistence & corrupt JSON recovery
-[PASS] constants: target priority normalization & Q-key cycle steps
-[PASS] scanner: parseNumberText & parseFractionText edge cases
-[PASS] scanner: snapshot extraction, multi-signal boss/flying detection & diff event dedup
-[PASS] scanner: getEnemiesInRange spherical distance & 15/35 degree cone filtering
-[PASS] bridge: remote-first, VirtualInputManager fallback with Q steps & action throttle
-[PASS] bridge: controllable unit Control State Guard & stuck-selection deselect
-[PASS] bridge: Remote Sniffer Lite captures calls & restores original __namecall cleanly
-[PASS] scheduler: parseWaveSpec, rule CRUD/config sync, presets, waveDelaySec & oncePerWave
-[PASS] scheduler: boss multi-condition (boss/HP/shield/inRange) & emergency base HP OR trigger
-[PASS] scheduler: chainGroup anti-overlap stagger (2x Ultimate Clockman) & stunned skip
-[PASS] unit_controller: boss_only auto enter/exit lifecycle & withControlSuspended yield/resume
-[PASS] unit_controller: cluster_aoe/flying_first/boss_first targeting, 15deg cone gate, saveUltForBoss & leash
-[PASS] dist/skibi_defense.lua: v0.3.0 standalone load, combat modules, sniffer restore & re-execute auto-unload
-[PASS] init: PlaceId strict check rejects unknown place unless devMode enabled
-
-Test Summary: 21/21 passed, 0 failed
-```
-
-## 3. 供 Round #4 协作接口说明
-
-1. **宏引擎无感让行接口**：Round #4 的宏回放引擎在执行 `placeTower` / `upgradeTower` / `sellTower` 时，只需包裹调用 `App.UnitController:withControlSuspended(function() ... end)`，即可在脚本自动操控机甲期间安全下机完成操作并自动恢复战斗，无需关心底层操控状态。
-2. **规则持久化与预设加载**：`App.SkillScheduler:getPresetTemplates()` 可直接供后续 UI 或自动挂机模块一键导入，所有规则变更均自动同步至 `App.Config`（`skillScheduler.rules`）。
+## 3. 验证结果
+- `python3 tools/bundle.py --check`：`CHECK OK: 12 modules validated (entry=init, version=0.4.0, sha256=4cae0cad6442)`
+- 连续两次 `python3 tools/bundle.py` SHA-256 确定性校验一致：`046d5b9c4783e036678145ea50d5d111997a21cb57eb31e857fcba64f60051b0`
+- `luac -p` 全量源码、测试与 `dist/skibi_defense.lua` 语法检查：0 报错
+- `lua5.1 tests/run_tests.lua`：**26/26 passed, 0 failed**

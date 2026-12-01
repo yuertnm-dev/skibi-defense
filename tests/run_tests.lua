@@ -1334,10 +1334,628 @@ runTest("unit_controller: cluster_aoe/flying_first/boss_first targeting, 15deg c
 end)
 
 --------------------------------------------------------------------------------
--- Bundle Integration Tests (dist/skibi_defense.lua v0.3.0)
+-- Round #4: Macro Engine, Smart Economy & Match Automation Tests
 --------------------------------------------------------------------------------
 
-runTest("dist/skibi_defense.lua: v0.3.0 standalone load, combat modules, sniffer restore & re-execute auto-unload", function()
+runTest("MacroEngine: snapshot-diff recording (place/upgrade/target/sell), map anchor relPos & JSON persistence", function()
+    local ctx = MockRoblox.install({ withExecutorFS = true })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local MacroEngine = Import("modules/macro_engine")
+
+    Env.ProbeCapabilities()
+    local bus = EventBus.new()
+    local cfg = Config.new({ env = Env, eventBus = bus })
+    local clockVal = 100
+    local clockFn = function() return clockVal end
+
+    -- Map anchor at (100, 10, 200)
+    local mapFolder = ctx.createInstance("Folder", "Map")
+    local anchorPart = ctx.createInstance("Part", "MapAnchor", { Position = MockRoblox.Vector3.new(100, 10, 200) })
+    mapFolder:AddChild(anchorPart)
+    ctx.workspace:AddChild(mapFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:SetAttribute("Wave", 1)
+    matchInfo:SetAttribute("Cash", 2000)
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    ctx.workspace:AddChild(towersFolder)
+
+    local scanner = StateScanner.new({ env = Env, eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    local macro = MacroEngine.new({
+        env = Env,
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        clock = clockFn,
+    })
+
+    scanner:scan()
+    local okStart = macro:startRecording("farm_run_1")
+    assertTrue(okStart, "startRecording succeeded")
+    assertTrue(macro:isRecording(), "engine is recording")
+
+    -- Place a Dancing Camera at world (115, 10, 225) -> relPos (15, 0, 25)
+    local dc = ctx.createInstance("Model", "Dancing Camera", { Position = MockRoblox.Vector3.new(115, 10, 225) })
+    dc:SetAttribute("Id", "dc_rec_1")
+    dc:SetAttribute("Owner", "LocalTester")
+    dc:SetAttribute("Level", 1)
+    dc:SetAttribute("UpgradeCost", 500)
+    dc:SetAttribute("TargetPriority", "First")
+    towersFolder:AddChild(dc)
+
+    scanner:scan()
+    local r1 = macro:tick()
+    assertEqual(r1.captured, 1, "captured 1 place step")
+
+    -- Upgrade to level 2 and switch priority to Strongest on Wave 2
+    matchInfo:SetAttribute("Wave", 2)
+    dc:SetAttribute("Level", 2)
+    dc:SetAttribute("TargetPriority", "Strongest")
+    scanner:scan()
+    local r2 = macro:tick()
+    assertEqual(r2.captured, 2, "captured upgrade + target steps")
+
+    -- Explicit ability step
+    local abStep = macro:recordStep({ action = "ability", towerId = "dc_rec_1", ability = 1 })
+    assertEqual(abStep.towerTag, "T1", "explicit recordStep resolves towerTag from towerId")
+
+    -- Sell tower on Wave 3
+    matchInfo:SetAttribute("Wave", 3)
+    towersFolder:RemoveChild(dc)
+    scanner:scan()
+    local r3 = macro:tick()
+    assertEqual(r3.captured, 1, "captured sell step")
+
+    local savedData, saveErr = macro:stopRecording(true)
+    assertNil(saveErr, "stopRecording saved without error")
+    assertEqual(#savedData.steps, 5, "5 total steps recorded (place, upgrade, target, ability, sell)")
+    assertEqual(savedData.steps[1].action, "place", "step 1 is place")
+    assertEqual(savedData.steps[1].towerTag, "T1", "step 1 assigned tag T1")
+    assertTrue(math.abs(savedData.steps[1].relPos.dx - 15) <= 1e-6, "relPos.dx normalized to 15")
+    assertTrue(math.abs(savedData.steps[1].relPos.dy - 0) <= 1e-6, "relPos.dy normalized to 0")
+    assertTrue(math.abs(savedData.steps[1].relPos.dz - 25) <= 1e-6, "relPos.dz normalized to 25")
+    assertEqual(savedData.steps[2].action, "upgrade", "step 2 is upgrade")
+    assertEqual(savedData.steps[2].towerTag, "T1", "step 2 linked to T1")
+    assertEqual(savedData.steps[2].cost, 500, "step 2 captured previous upgradeCost")
+    assertEqual(savedData.steps[3].action, "target", "step 3 is target")
+    assertEqual(savedData.steps[3].targetPriority, "Strongest", "step 3 targetPriority is Strongest")
+    assertEqual(savedData.steps[5].action, "sell", "step 5 is sell")
+
+    -- Persistence: list, load, export, import, delete
+    local list1 = macro:listMacros()
+    assertEqual(#list1, 1, "listMacros returns 1 macro")
+    assertEqual(list1[1], "farm_run_1", "macro name matches")
+
+    local exported, expErr = macro:exportMacroJSON("farm_run_1")
+    assertNil(expErr, "exportMacroJSON succeeded")
+    assertNotNil(exported, "exported JSON non-nil")
+
+    local okImp = macro:importMacroJSON("farm_copy", exported)
+    assertTrue(okImp, "importMacroJSON succeeded")
+    local loadedCopy = macro:loadMacro("farm_copy")
+    assertEqual(#loadedCopy.steps, 5, "imported copy preserves all 5 steps")
+
+    local okDel = macro:deleteMacro("farm_copy")
+    assertTrue(okDel, "deleteMacro succeeded")
+    assertEqual(#macro:listMacros(), 1, "listMacros back to 1 after delete")
+end)
+
+runTest("MacroEngine: wave+cash dual-gating, towerTag cross-match mapping & UnitController seamless yield", function()
+    local ctx = MockRoblox.install({ withExecutorFS = false })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local UnitController = Import("modules/unit_controller")
+    local MacroEngine = Import("modules/macro_engine")
+
+    local bus = EventBus.new()
+    local cfg = Config.new({ env = Env, eventBus = bus })
+    cfg:set("unitControl.enabled", true, { noSave = true })
+    cfg:set("unitControl.pilotMode", "boss_only", { noSave = true })
+
+    local clockVal = 10
+    local clockFn = function() return clockVal end
+
+    -- Shifted map anchor at (500, 0, -300) to test anchor restoration
+    local mapFolder = ctx.createInstance("Folder", "Map")
+    local anchorPart = ctx.createInstance("Part", "MapAnchor", { Position = MockRoblox.Vector3.new(500, 0, -300) })
+    mapFolder:AddChild(anchorPart)
+    ctx.workspace:AddChild(mapFolder)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:SetAttribute("Wave", 1)
+    matchInfo:SetAttribute("Cash", 200)
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local g5 = ctx.createInstance("Model", "G-Toilet 5.0", { Position = MockRoblox.Vector3.new(500, 0, -300) })
+    g5:SetAttribute("Id", "g5_pilot")
+    g5:SetAttribute("Owner", "LocalTester")
+    g5:SetAttribute("IsControllable", true)
+    g5:SetAttribute("IsControlled", false)
+    towersFolder:AddChild(g5)
+    ctx.workspace:AddChild(towersFolder)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    local boss = ctx.createInstance("Model", "G-Toilet", { Position = MockRoblox.Vector3.new(520, 0, -300) })
+    boss:SetAttribute("Id", "boss_1")
+    boss:SetAttribute("HP", 100000000)
+    boss:SetAttribute("MaxHP", 100000000)
+    enemiesFolder:AddChild(boss)
+    ctx.workspace:AddChild(enemiesFolder)
+
+    local remotes = ctx.createInstance("Folder", "Remotes")
+    local callSequence = {}
+    local placeRem = ctx.createRemoteFunction("PlaceTower", function(unitName, worldPos)
+        callSequence[#callSequence + 1] = "place"
+        -- Spawn new tower with a brand-new runtime ID!
+        local spawned = ctx.createInstance("Model", tostring(unitName), {
+            Position = MockRoblox.Vector3.new(worldPos.x, worldPos.y, worldPos.z),
+        })
+        spawned:SetAttribute("Id", "runtime_new_99")
+        spawned:SetAttribute("Owner", "LocalTester")
+        spawned:SetAttribute("Level", 1)
+        spawned:SetAttribute("UpgradeCost", 800)
+        towersFolder:AddChild(spawned)
+        return true
+    end)
+    local upgradeRem = ctx.createRemoteFunction("UpgradeTower", function(target)
+        callSequence[#callSequence + 1] = "upgrade:" .. tostring(target and target:GetAttribute("Id"))
+        if target then
+            target:SetAttribute("Level", (target:GetAttribute("Level") or 1) + 1)
+        end
+        return true
+    end)
+    local exitRem = ctx.createRemoteFunction("ExitControl", function()
+        callSequence[#callSequence + 1] = "exit_control"
+        g5:SetAttribute("IsControlled", false)
+        return true
+    end)
+    local enterRem = ctx.createRemoteFunction("EnterControl", function()
+        callSequence[#callSequence + 1] = "enter_control"
+        g5:SetAttribute("IsControlled", true)
+        return true
+    end)
+    remotes:AddChild(placeRem)
+    remotes:AddChild(upgradeRem)
+    remotes:AddChild(exitRem)
+    remotes:AddChild(enterRem)
+    ctx.replicatedStorage:AddChild(remotes)
+
+    local scanner = StateScanner.new({ env = Env, eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+    local ctrl = UnitController.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, clock = clockFn })
+    local macro = MacroEngine.new({
+        env = Env,
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        unitController = ctrl,
+        clock = clockFn,
+    })
+
+    scanner:scan()
+    -- UnitController enters auto-pilot because Boss is active
+    ctrl:tick()
+    assertTrue(ctrl:isAutoPiloting(), "UnitController is auto-piloting G-Toilet 5.0")
+    callSequence = {}
+
+    local testMacro = {
+        name = "adaptive_test",
+        steps = {
+            { action = "place", wave = 2, unitName = "Dancing Camera", towerTag = "T1", cost = 500, relPos = { dx = 10, dy = 0, dz = -5 } },
+            { action = "upgrade", wave = 2, unitName = "Dancing Camera", towerTag = "T1", cost = 800 },
+        },
+    }
+    assertTrue(macro:startPlayback(testMacro), "startPlayback succeeded")
+
+    -- Wave 1 < 2 -> waiting_wave
+    local t1 = macro:tick()
+    assertEqual(t1.action, "waiting_wave", "gates on wave before step.wave")
+    assertEqual(macro:getStatus().waitReason, "waiting_wave", "getStatus reports waiting_wave")
+
+    -- Wave 2, cash 200 < 500 -> waiting_cash
+    matchInfo:SetAttribute("Wave", 2)
+    scanner:scan()
+    local t2 = macro:tick()
+    assertEqual(t2.action, "waiting_cash", "gates on cash before requiredCash")
+    assertEqual(macro:getStatus().waitReason, "waiting_cash", "getStatus reports waiting_cash")
+
+    -- Wave 2, cash 600 >= 500 -> suspends UnitController, places at (510, 0, -305), resumes UnitController!
+    matchInfo:SetAttribute("Cash", 600)
+    scanner:scan()
+    local t3 = macro:tick()
+    assertEqual(t3.action, "step_executed", "step 1 place executed")
+    assertEqual(#placeRem.calls, 1, "PlaceTower remote called once")
+    assertTrue(math.abs(placeRem.calls[1][2].x - 510) <= 1e-6, "worldPos.x restored from anchor + relPos")
+    assertTrue(math.abs(placeRem.calls[1][2].z - (-305)) <= 1e-6, "worldPos.z restored from anchor + relPos")
+    assertEqual(callSequence[1], "exit_control", "exited unit control before placing tower")
+    assertEqual(callSequence[2], "place", "placed tower while control suspended")
+    assertEqual(callSequence[3], "enter_control", "resumed unit control after placing tower")
+    assertTrue(ctrl:isAutoPiloting(), "UnitController resumed auto-piloting")
+
+    -- Step 2 upgrade needs 800 cash (currently 600) -> waiting_cash
+    scanner:scan()
+    local t4 = macro:tick()
+    assertEqual(t4.action, "waiting_cash", "step 2 gates on live upgradeCost 800")
+
+    -- Give 1000 cash -> upgrades runtime_new_99 mapped via towerTag T1!
+    matchInfo:SetAttribute("Cash", 1000)
+    scanner:scan()
+    local t5 = macro:tick()
+    assertEqual(t5.action, "step_executed", "step 2 upgrade executed via towerTag T1 -> runtime_new_99")
+    assertEqual(callSequence[5], "upgrade:runtime_new_99", "upgraded newly spawned runtime tower ID")
+    assertEqual(macro:getStatus().state, "completed", "macro playback completed")
+end)
+
+runTest("MacroEngine: smart economy assistant (economy priority, DJ Woman Lv.1 cap/unlock & late-wave auto-sell)", function()
+    local ctx = MockRoblox.install({ withExecutorFS = false })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local MacroEngine = Import("modules/macro_engine")
+
+    local bus = EventBus.new()
+    local cfg = Config.new({ env = Env, eventBus = bus })
+    cfg:set("macro.autoUpgrade", true, { noSave = true })
+    cfg:set("macro.prioritizeEconomy", true, { noSave = true })
+    cfg:set("macro.unitLevelCaps", { ["DJ Woman"] = 1 }, { noSave = true })
+    cfg:set("macro.unlockCapsAtWave", 20, { noSave = true })
+    cfg:set("macro.autoSellEconomyWave", 25, { noSave = true })
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:SetAttribute("Wave", 5)
+    matchInfo:SetAttribute("Cash", 5000)
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local farm = ctx.createInstance("Model", "Dancing Camera")
+    farm:SetAttribute("Id", "farm_1")
+    farm:SetAttribute("Owner", "LocalTester")
+    farm:SetAttribute("Level", 1)
+    farm:SetAttribute("MaxLevel", 2)
+    farm:SetAttribute("UpgradeCost", 1000)
+    towersFolder:AddChild(farm)
+
+    local dj = ctx.createInstance("Model", "DJ Woman")
+    dj:SetAttribute("Id", "dj_1")
+    dj:SetAttribute("Owner", "LocalTester")
+    dj:SetAttribute("Level", 1)
+    dj:SetAttribute("MaxLevel", 5)
+    dj:SetAttribute("UpgradeCost", 400)
+    towersFolder:AddChild(dj)
+
+    local dps = ctx.createInstance("Model", "Ultimate Clockman")
+    dps:SetAttribute("Id", "dps_1")
+    dps:SetAttribute("Owner", "LocalTester")
+    dps:SetAttribute("Level", 1)
+    dps:SetAttribute("MaxLevel", 2)
+    dps:SetAttribute("UpgradeCost", 800)
+    towersFolder:AddChild(dps)
+    ctx.workspace:AddChild(towersFolder)
+
+    local remotes = ctx.createInstance("Folder", "Remotes")
+    local upgradeRem = ctx.createRemoteFunction("UpgradeTower", function(target)
+        target:SetAttribute("Level", (target:GetAttribute("Level") or 1) + 1)
+        return true
+    end)
+    local sellRem = ctx.createRemoteFunction("SellTower", function(target)
+        towersFolder:RemoveChild(target)
+        return true
+    end)
+    remotes:AddChild(upgradeRem)
+    remotes:AddChild(sellRem)
+    ctx.replicatedStorage:AddChild(remotes)
+
+    local scanner = StateScanner.new({ env = Env, eventBus = bus, config = cfg })
+    local bridge = ActionBridge.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner })
+    bridge:setActionCooldown(0)
+    local macro = MacroEngine.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge })
+
+    -- Tick 1: prioritizeEconomy upgrades Dancing Camera first even though DJ/DPS are cheaper
+    scanner:scan()
+    local r1 = macro:tick()
+    assertEqual(r1.action, "auto_upgrade", "upgraded economy tower first")
+    assertEqual(r1.towerId, "farm_1", "Dancing Camera upgraded to max level 2")
+
+    -- Tick 2: farm is now max; DJ Woman is capped at Lv.1 on wave 5 -> upgrades Ultimate Clockman
+    scanner:scan()
+    local r2 = macro:tick()
+    assertEqual(r2.action, "auto_upgrade", "upgraded DPS while DJ Woman is capped at Lv.1")
+    assertEqual(r2.towerId, "dps_1", "Ultimate Clockman upgraded to max level 2")
+
+    -- Tick 3: both farm and dps maxed; DJ Woman still capped at Lv.1 -> waiting
+    scanner:scan()
+    local r3 = macro:tick()
+    assertEqual(r3.action, "economy_waiting", "DJ Woman stays locked at Lv.1 before unlockCapsAtWave")
+
+    -- Wave 20: unlockCapsAtWave reached -> DJ Woman unlocks and upgrades!
+    matchInfo:SetAttribute("Wave", 20)
+    scanner:scan()
+    local r4 = macro:tick()
+    assertEqual(r4.action, "auto_upgrade", "DJ Woman unlocked at wave 20")
+    assertEqual(r4.towerId, "dj_1", "DJ Woman upgraded")
+
+    -- Wave 25: autoSellEconomyWave reached -> Dancing Camera sold automatically!
+    matchInfo:SetAttribute("Wave", 25)
+    scanner:scan()
+    local r5 = macro:tick()
+    assertEqual(r5.action, "auto_sell_economy", "economy tower sold at wave 25")
+    assertEqual(r5.towerId, "farm_1", "Dancing Camera sold")
+    assertEqual(#sellRem.calls, 1, "SellTower called once")
+end)
+
+runTest("MatchAutomation: smart auto-skip guards, delayed auto-replay & cross-match reset loop", function()
+    local ctx = MockRoblox.install({ withExecutorFS = false })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local SkillScheduler = Import("modules/skill_scheduler")
+    local MacroEngine = Import("modules/macro_engine")
+    local MatchAutomation = Import("modules/match_automation")
+
+    local bus = EventBus.new()
+    local cfg = Config.new({ env = Env, eventBus = bus })
+    cfg:set("automation.enabled", true, { noSave = true })
+    cfg:set("automation.autoSkipWave", true, { noSave = true })
+    cfg:set("automation.stopSkipOnBoss", true, { noSave = true })
+    cfg:set("automation.noSkipWaves", "20, 25", { noSave = true })
+    cfg:set("automation.minBaseHpPercentToSkip", 30, { noSave = true })
+    cfg:set("automation.targetSpeed", 2, { noSave = true })
+    cfg:set("automation.autoReplay", true, { noSave = true })
+    cfg:set("automation.endActionDelaySec", 2.0, { noSave = true })
+    cfg:set("macro.loopMacro", true, { noSave = true })
+
+    local clockVal = 100
+    local clockFn = function() return clockVal end
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:SetAttribute("Wave", 5)
+    matchInfo:SetAttribute("BaseHP", 100)
+    matchInfo:SetAttribute("MaxBaseHP", 100)
+    matchInfo:SetAttribute("GameSpeed", 1)
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    ctx.localPlayer:SetAttribute("Credits", 1000)
+
+    local enemiesFolder = ctx.createInstance("Folder", "Enemies")
+    ctx.workspace:AddChild(enemiesFolder)
+
+    local remotes = ctx.createInstance("Folder", "Remotes")
+    local skipRem = ctx.createRemoteEvent("SkipWave")
+    local speedRem = ctx.createRemoteEvent("SetSpeed")
+    local replayRem = ctx.createRemoteEvent("ReplayMatch")
+    remotes:AddChild(skipRem)
+    remotes:AddChild(speedRem)
+    remotes:AddChild(replayRem)
+    ctx.replicatedStorage:AddChild(remotes)
+
+    local scanner = StateScanner.new({ env = Env, eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    bridge:setActionCooldown(0)
+    local scheduler = SkillScheduler.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, clock = clockFn })
+    local macro = MacroEngine.new({ env = Env, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, clock = clockFn })
+    local auto = MatchAutomation.new({
+        env = Env,
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        skillScheduler = scheduler,
+        macroEngine = macro,
+        clock = clockFn,
+    })
+
+    -- Start a completed macro so we can verify loopMacro restarts it on new match
+    macro:startPlayback({
+        name = "loop_test",
+        steps = { { action = "skipWave", wave = 1 } },
+    })
+    macro._playbackState = "completed"
+    scheduler._chainLocks["timestop"] = { expiresAt = 999 }
+
+    -- Tick 1: maintains gameSpeed -> 2
+    scanner:scan()
+    local rSpeed = auto:tick()
+    assertEqual(rSpeed.action, "set_speed", "auto adjusts gameSpeed to targetSpeed=2")
+    assertEqual(#speedRem.calls, 1, "SetSpeed remote fired")
+    matchInfo:SetAttribute("GameSpeed", 2)
+
+    -- Tick 2: normal wave 5 -> skips wave
+    scanner:scan()
+    local rSkip = auto:tick()
+    assertEqual(rSkip.action, "skipped_wave", "auto skips normal wave 5")
+    assertEqual(#skipRem.calls, 1, "SkipWave remote fired")
+
+    -- Wave 20 (in noSkipWaves) -> blocked
+    clockVal = 105
+    matchInfo:SetAttribute("Wave", 20)
+    scanner:scan()
+    local rNoSkip = auto:tick()
+    assertEqual(rNoSkip.action, "skip_blocked", "noSkipWaves blocks wave 20")
+    assertEqual(rNoSkip.reason, "no_skip_wave", "reason is no_skip_wave")
+
+    -- Wave 21 with active Boss -> blocked
+    matchInfo:SetAttribute("Wave", 21)
+    local boss = ctx.createInstance("Model", "G-Toilet")
+    boss:SetAttribute("Id", "b_21")
+    boss:SetAttribute("HP", 50000000)
+    boss:SetAttribute("MaxHP", 50000000)
+    enemiesFolder:AddChild(boss)
+    scanner:scan()
+    local rBoss = auto:tick()
+    assertEqual(rBoss.action, "skip_blocked", "stopSkipOnBoss blocks when Boss alive")
+    assertEqual(rBoss.reason, "boss_active", "reason is boss_active")
+
+    -- Remove boss, drop BaseHP to 20% (< 30%) -> blocked
+    enemiesFolder:RemoveChild(boss)
+    matchInfo:SetAttribute("BaseHP", 20)
+    scanner:scan()
+    local rLowHp = auto:tick()
+    assertEqual(rLowHp.action, "skip_blocked", "minBaseHpPercentToSkip blocks at 20% HP")
+    assertEqual(rLowHp.reason, "low_base_hp", "reason is low_base_hp")
+
+    -- Match ends in Victory (+350 credits) -> non-blocking delay 2.0s before replay
+    clockVal = 200
+    ctx.localPlayer:SetAttribute("Credits", 1350)
+    matchInfo:SetAttribute("MatchResult", "Victory")
+    scanner:scan()
+    local rWait = auto:tick()
+    assertEqual(rWait.action, "waiting_end_delay", "waits endActionDelaySec non-blockingly")
+    assertEqual(#replayRem.calls, 0, "ReplayMatch not fired before delay elapses")
+
+    clockVal = 202.5
+    local rReplay = auto:tick()
+    assertEqual(rReplay.action, "replayed", "fires ReplayMatch after delay")
+    assertEqual(#replayRem.calls, 1, "ReplayMatch called once")
+
+    -- New match starts at Wave 1 -> resets skillScheduler & restarts macro playback!
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    matchInfo:SetAttribute("Wave", 1)
+    matchInfo:SetAttribute("BaseHP", 100)
+    scanner:scan()
+    local rReset = auto:tick()
+    assertEqual(rReset.action, "match_reset", "detected new match start and reset state")
+    assertTrue(rReset.macroRestarted, "loopMacro restarted macro playback")
+    assertEqual(macro:getStatus().state, "playing", "macro playback back to playing")
+    assertEqual(macro:getStatus().currentStep, 1, "macro step reset to 1")
+    assertNil(scheduler._chainLocks["timestop"], "skillScheduler runtime state cleared on new match")
+
+    local stats = auto:getSessionStats()
+    assertEqual(stats.matchesPlayed, 1, "session stats recorded 1 match")
+    assertEqual(stats.wins, 1, "session stats recorded 1 win")
+    assertEqual(stats.totalCreditsGained, 350, "session stats tracked +350 credits")
+    assertTrue(math.abs(stats.lastMatchDurationSec - 100) <= 1e-6, "session stats tracked match duration")
+end)
+
+runTest("MatchAutomation: Anti-AFK Idled, Low-GFX suppress/restore & Webhook send/graceful fallback", function()
+    -- Part A: With HTTP request supported (syn.request)
+    local ctx = MockRoblox.install({
+        withExecutorFS = false,
+        withHttpRequest = true,
+        httpRequestProvider = "syn",
+    })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local Logger = Import("core/logger")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local MatchAutomation = Import("modules/match_automation")
+
+    local caps = Env.ProbeCapabilities()
+    assertTrue(caps.httpRequest, "Env.ProbeCapabilities detects syn.request")
+
+    local logger = Logger.new({ silent = true })
+    local bus = EventBus.new(logger)
+    local cfg = Config.new({ env = Env, logger = logger, eventBus = bus })
+    cfg:set("general.antiAfk", true, { noSave = true })
+    cfg:set("automation.webhookUrl", "https://example.invalid/webhook", { noSave = true })
+
+    local p1 = ctx.createInstance("ParticleEmitter", "Sparks", { Enabled = true })
+    local p2 = ctx.createInstance("Trail", "SwordTrail", { Enabled = false })
+    local p3 = ctx.createInstance("Beam", "LaserBeam", { Enabled = true })
+    ctx.workspace:AddChild(p1)
+    ctx.workspace:AddChild(p2)
+    ctx.workspace:AddChild(p3)
+
+    local matchInfo = ctx.createInstance("Folder", "MatchInfo")
+    matchInfo:SetAttribute("Wave", 10)
+    matchInfo:SetAttribute("MatchResult", "ongoing")
+    ctx.replicatedStorage:AddChild(matchInfo)
+
+    local scanner = StateScanner.new({ env = Env, logger = logger, eventBus = bus, config = cfg })
+    local bridge = ActionBridge.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner })
+    local auto = MatchAutomation.new({
+        env = Env,
+        logger = logger,
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+    })
+
+    auto:start()
+    -- Anti-AFK Idled trigger
+    ctx.localPlayer.Idled:Fire()
+    assertEqual(auto:getSessionStats().antiAfkCount, 1, "Idled signal triggered Anti-AFK")
+    assertTrue(#ctx.inputLog.antiAfk >= 2, "VirtualUser CaptureController + ClickButton2 called")
+
+    -- Low-GFX enable & restore
+    local affected = auto:setLowGfx(true)
+    assertEqual(affected, 3, "Low-GFX processed 3 visual effect instances")
+    assertFalse(p1.Enabled, "ParticleEmitter disabled")
+    assertFalse(p2.Enabled, "Trail remains disabled")
+    assertFalse(p3.Enabled, "Beam disabled")
+
+    auto:setLowGfx(false)
+    assertTrue(p1.Enabled, "ParticleEmitter restored to true")
+    assertFalse(p2.Enabled, "Trail restored to original false")
+    assertTrue(p3.Enabled, "Beam restored to true")
+
+    -- Webhook send on match end
+    matchInfo:SetAttribute("MatchResult", "Defeat")
+    scanner:scan()
+    assertEqual(#ctx.httpRequests, 1, "Webhook POST sent on match end")
+    assertEqual(ctx.httpRequests[1].Url, "https://example.invalid/webhook", "Webhook URL matches")
+    assertEqual(ctx.httpRequests[1].Method, "POST", "Webhook method is POST")
+    auto:destroy()
+
+    -- Part B: Graceful degradation when executor HTTP is unavailable
+    local ctxNoHttp = MockRoblox.install({ withExecutorFS = false, withHttpRequest = false })
+    local Import2 = MockRoblox.createImport("src")
+    local Env2 = Import2("core/env")
+    local Logger2 = Import2("core/logger")
+    local EventBus2 = Import2("core/event_bus")
+    local Config2 = Import2("core/config")
+    local MatchAutomation2 = Import2("modules/match_automation")
+
+    local caps2 = Env2.ProbeCapabilities()
+    assertFalse(caps2.httpRequest, "httpRequest false when unsupported")
+    local okReq, reqErr = Env2.HttpRequest({ Url = "https://example.invalid/test" })
+    assertFalse(okReq, "Env.HttpRequest returns false when unsupported")
+    assertEqual(reqErr, "http request not supported", "exact graceful error message")
+
+    local logger2 = Logger2.new({ silent = true })
+    local cfg2 = Config2.new({ env = Env2, logger = logger2 })
+    cfg2:set("automation.webhookUrl", "https://example.invalid/webhook", { noSave = true })
+    local auto2 = MatchAutomation2.new({ env = Env2, logger = logger2, eventBus = EventBus2.new(logger2), config = cfg2 })
+    -- Must not throw when webhook fails
+    auto2:_onMatchEnded("victory", { wave = 30, credits = 500 })
+    assertEqual(auto2:getSessionStats().wins, 1, "match stats still recorded when webhook degrades gracefully")
+    assertNotNil(ctxNoHttp, "no-http context valid")
+end)
+
+--------------------------------------------------------------------------------
+-- Bundle Integration Tests (dist/skibi_defense.lua v0.4.0)
+--------------------------------------------------------------------------------
+
+runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation modules, LowGfx restore & hot-reload unload", function()
     local ctx = MockRoblox.install({
         placeId = 14279693118,
         withExecutorFS = false,
@@ -1345,22 +1963,29 @@ runTest("dist/skibi_defense.lua: v0.3.0 standalone load, combat modules, sniffer
     })
     ctx.genv.__SKIBI_DEFENSE_BOOT_OPTS = { silent = true }
 
+    local spark = ctx.createInstance("ParticleEmitter", "HotReloadSpark", { Enabled = true })
+    ctx.workspace:AddChild(spark)
+
     assertNil(_G.Import, "Import global must not exist for standalone bundle test")
     local chunk1, err1 = loadfile("dist/skibi_defense.lua")
     assertNotNil(chunk1, "dist/skibi_defense.lua must load cleanly: " .. tostring(err1))
 
     local app1 = chunk1()
     assertNotNil(app1, "bundle returns App instance")
-    assertEqual(app1.Version, "0.3.0", "App.Version is 0.3.0")
+    assertEqual(app1.Version, "0.4.0", "App.Version is 0.4.0")
     assertEqual(app1.State, "running", "App #1 is running")
     assertNotNil(app1.Constants, "App.Constants exposed")
     assertNotNil(app1.Scanner, "App.Scanner exposed")
     assertNotNil(app1.Bridge, "App.Bridge exposed")
     assertNotNil(app1.SkillScheduler, "App.SkillScheduler exposed")
     assertNotNil(app1.UnitController, "App.UnitController exposed")
+    assertNotNil(app1.MacroEngine, "App.MacroEngine exposed")
+    assertNotNil(app1.MatchAutomation, "App.MatchAutomation exposed")
     assertEqual(ctx.genv.__SKIBI_DEFENSE_INSTANCE, app1, "App #1 mounted on getgenv()")
 
-    -- Start sniffer on App #1 and attach connection/loop
+    -- Enable LowGfx, start sniffer, attach connection/loop on App #1
+    app1.MatchAutomation:setLowGfx(true)
+    assertFalse(spark.Enabled, "LowGfx disabled spark on App #1")
     assertTrue(app1.Bridge:startSniffer(20), "sniffer started on App #1")
     assertTrue(ctx.hookState.currentNamecall ~= ctx.hookState.originalNamecall, "hook active on App #1")
 
@@ -1381,6 +2006,7 @@ runTest("dist/skibi_defense.lua: v0.3.0 standalone load, combat modules, sniffer
     assertNotNil(app2, "App #2 created")
     assertTrue(app2 ~= app1, "App #2 is a fresh instance")
     assertEqual(app1.State, "unloaded", "App #1 automatically unloaded on re-execute")
+    assertTrue(spark.Enabled, "LowGfx effect restored on App #1 hot-reload unload")
     assertFalse(conn.Connected, "App #1 connection disconnected")
     assertTrue(cleanupRan, "App #1 cleanup executed")
     assertFalse(app1.Bridge:isSnifferActive(), "App #1 sniffer stopped")

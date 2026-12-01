@@ -108,6 +108,72 @@ local function getGlobalFunction(name)
     return nil
 end
 
+local function getHttpRequestFunction()
+    local genv = Env.GetGlobalEnv()
+    local sources = { genv, _G }
+    for i = 1, #sources do
+        local src = sources[i]
+        if type(src) == "table" then
+            if type(src.request) == "function" then
+                return src.request
+            end
+            if type(src.http_request) == "function" then
+                return src.http_request
+            end
+            if type(src.syn) == "table" and type(src.syn.request) == "function" then
+                return src.syn.request
+            end
+            if type(src.fluxus) == "table" and type(src.fluxus.request) == "function" then
+                return src.fluxus.request
+            end
+            if type(src.http) == "table" and type(src.http.request) == "function" then
+                return src.http.request
+            end
+        end
+    end
+    return nil
+end
+
+--- Executes an HTTP request via the executor's available request function.
+--- Gracefully returns (false, "http request not supported") when unavailable.
+--- @param reqTable table { Url, Method, Headers, Body }
+--- @return boolean, any
+function Env.HttpRequest(reqTable)
+    if type(reqTable) ~= "table" then
+        return false, "reqTable must be a table"
+    end
+    local fn = getHttpRequestFunction()
+    if type(fn) ~= "function" then
+        return false, "http request not supported"
+    end
+
+    local payload = {}
+    for k, v in pairs(reqTable) do
+        payload[k] = v
+    end
+    if payload.Url == nil and type(payload.url) == "string" then
+        payload.Url = payload.url
+    end
+    if payload.Method == nil and type(payload.method) == "string" then
+        payload.Method = payload.method
+    end
+    if payload.Headers == nil and type(payload.headers) == "table" then
+        payload.Headers = payload.headers
+    end
+    if payload.Body == nil and payload.body ~= nil then
+        payload.Body = payload.body
+    end
+    if type(payload.Url) ~= "string" or payload.Url == "" then
+        return false, "Url must be a non-empty string"
+    end
+
+    local ok, res = pcall(fn, payload)
+    if not ok then
+        return false, tostring(res)
+    end
+    return true, res
+end
+
 --- Probes executor and Roblox service capabilities and populates Env.Capabilities.
 --- @return table
 function Env.ProbeCapabilities()
@@ -135,6 +201,7 @@ function Env.ProbeCapabilities()
         getgenv = hasGetgenv,
         filesystem = hasFs,
         httpService = hasHttpJson,
+        httpRequest = getHttpRequestFunction() ~= nil,
         virtualInputManager = Env.GetService("VirtualInputManager") ~= nil,
         virtualUser = Env.GetService("VirtualUser") ~= nil,
         firesignal = hasGlobalFunction("firesignal"),
