@@ -1,65 +1,57 @@
-Round: #4
+Round: #5
 
-# Round #4 任务单：智能塔防宏引擎、辅助经济运营与全自动刷图挂机系统
+# Round #5 任务单（收官轮）：双端自适应悬浮 UI、配置联动与 v1.0.0 终版总装验收
 
-> **Round #3 验收结论：通过（PASS）**  
-> `skill_scheduler.lua` 与 `unit_controller.lua`（`v0.3.0`）全部非阻塞状态机、时停链防重叠、可控单位上下机/让行与窄扇形角门控均高质量通过 21/21 测试与确定性构建校验。本轮进入宏系统与全自动挂机闭环开发。
+> **Round #4 验收结论：通过（PASS）**  
+> `macro_engine.lua`、`match_automation.lua` 与 `Env.HttpRequest`（`v0.4.0`）通过全部 26/26 离线单元测试及确定性构建校验。本轮进入终版 UI 交互层与 `v1.0.0` 全链路总装。
 
 ---
 
 ## 1. 背景与目标
-本轮（Round #4）实现 **智能塔防宏录制与自适应回放引擎（`src/modules/macro_engine.lua`）** 以及 **对局全自动刷图与性能优化模块（`src/modules/match_automation.lua`）**，并与 Round #3 的可控单位/技能引擎深度打通，形成《Skibi Defense》7×24 小时全自动刷图闭环。
+本轮（Round #5）是项目的收官轮，目标是打造一套**零外部第三方 UI 库依赖（防止外部链接失效 404）、同时兼容 PC 键鼠与手机触控的现代化深色悬浮交互界面（`src/ui/`）**，将前四轮构建的可控单位 AI、精细化技能调度、智能塔防宏、挂机刷图与 Remote 抓包调试器全部可视化串联，并发布 **`v1.0.0`** 正式版单文件脚本 `dist/skibi_defense.lua` 与完整用户文档。
 
 ---
 
 ## 2. 任务列表（Tasks）
 
-1. **执行器 HTTP 能力轻量补充（`src/core/env.lua`）**
-   - 在 `Env.ProbeCapabilities()` 中探测执行器通用 HTTP 请求函数（`request` / `http_request` / `syn and syn.request` / `fluxus and fluxus.request`），提供统一安全封装 `Env.HttpRequest(reqTable)`（不支持时优雅返回 `false, "http request not supported"`，供可选 Webhook 使用）。
+1. **剪贴板与 GUI 容器兼容补充（`src/core/env.lua`）**
+   - 在 `Env.ProbeCapabilities()` 中探测 `gethui` 与剪贴板函数（`setclipboard` / `toclipboard`）。
+   - 提供 `Env.SetClipboard(text)`（不支持时优雅返回 `false, "clipboard not supported"`）与 `Env.GetSecureGuiParent()`（按 `gethui()` -> `CoreGui` -> `LocalPlayer.PlayerGui` 优先级安全获取可用父节点，全部不可用时返回 `nil`）。
 
-2. **智能塔防宏与辅助运营引擎（`src/modules/macro_engine.lua`）**
-   - **宏存储管理（`SkibiDefense/macros/<name>.json`）**：
-     - 实现 `listMacros()`、`saveMacro(name, data)`、`loadMacro(name)`、`deleteMacro(name)`、`exportMacroJSON(name)`、`importMacroJSON(name, jsonStr)`。
-   - **双源录制与地图相对坐标归一化（Recorder）**：
-     - 实现 `startRecording(macroName)`、`stopRecording(shouldSave)`、`recordStep(step)`。
-     - 支持**战场状态差分自动捕获**（对比前后快照自动识别玩家新放置的己方塔 `place`、等级提升 `upgrade`、目标优先级变更 `target`、出售消失 `sell`）及显式动作记录（含 `ability` / `skipWave`）。
-     - **相对锚点坐标**：记录放置位置相对 `Scanner:getMapAnchor()` 的偏移 `{ dx, dy, dz }`（同时保留原始坐标兜底），回放时按当前地图锚点还原世界坐标。
-     - **实例标签追踪（`towerTag`）**：录制时给每台新塔分配递增标签（如 `"T1"`, `"T2"`），后续对该塔的 `upgrade` / `target` / `sell` / `ability` 绑定该 `towerTag`（并记录相对位置作二次邻近匹配兜底），回放时自动映射到新局实际生成的运行时塔 ID。
-   - **波次 + 金钱双门控非阻塞回放器（Adaptive Player）**：
-     - 实现非阻塞 `tick()` 状态机及 `startPlayback(macroName)`、`pausePlayback()`、`resumePlayback()`、`stopPlayback()`、`restartPlayback()`、`getStatus()`（返回当前步骤、总步骤、等待原因如 `"waiting_wave"` / `"waiting_cash"` 等，供后续 UI 展示）。
-     - 每一步满足 `snap.wave >= step.wave`（及可选波内延迟，支持 `playbackSpeed` 倍率缩放）**且** `snap.cash >= requiredCash`（读取步骤记录成本或目标塔实时 `upgradeCost`）后才触发执行。
-     - **可控单位无感让行联动**：回放执行 `place` / `upgrade` / `sell` / `target` 时，若注入了 `unitController`，自动包裹调用 `unitController:withControlSuspended(function() ... end)`，确保机甲自动战斗期间也能安全下机放塔升级再无缝恢复操控。
-     - 支持失败自动重试（`autoRetryOnFail` + 最大重试次数与退避间隔），超限跳过并告警，绝不死锁。
-   - **无宏智能辅助运营（Smart Economy Assistant）**：
-     - 支持在不开启宏回放（或宏回放结束后）独立启用 `autoUpgrade` 运营逻辑：
-       1. `prioritizeEconomy`：优先将场上 `role == "economy"` 的经济塔（如 *Dancing Camera*、*Timer Clockman*）升至满级；
-       2. `unitLevelCaps`：支持按单位名配置自动升级等级上限表（如 `{ ["DJ Woman"] = 1 }`，锁在 1 级吃减费光环而不打怪抢农场经济），并支持 `unlockCapsAtWave`（到达指定波次后自动解除锁级升满）；
-       3. `autoSellEconomyWave`：当波次 `>= autoSellEconomyWave`（如尾波第 25/30 波）时自动出售场上经济塔回收资金与塔位。
+2. **轻量原生 UI 组件库与主窗口（`src/ui/components.lua` [可选拆分] + `src/ui/main_window.lua`）**
+   - **纯原生 Roblox GUI 构建**：基于 `Instance.new("ScreenGui")` 构建深色圆角卡片风格界面（严禁通过 `HttpGet` 拉取外部第三方 UI 库，确保 100% 独立离线高可用）。
+   - **PC + 手机双端友好交互**：
+     - 标题栏支持鼠标与触控（`Touch` / `MouseButton1`）平滑拖拽并同步保存 `ui.windowPosition`；
+     - **迷你悬浮球（Floating Toggle Pill）**：主窗口最小化/隐藏时保留可拖拽小巧悬浮徽章（实时显示简明波次/运行状态如 `SD | W15`），方便手机端玩家随时点开；
+     - **PC 快捷键显隐**：监听 `UserInputService.InputBegan` 响应 `ui.toggleKey`（默认 `RightShift`），**当 `gameProcessedEvent` 为真或当前有 `TextBox` 处于输入焦点时忽略快捷键**，防止打字误关窗口。
+   - **6 大功能标签页（Tabs）完整绑定底层模块**：
+     1. **📊 总览（Dashboard）**：实时刷新显示当前波次、金钱、基地血量、**在场 Boss 预警状态栏**、受控机甲与宏运行摘要、挂机战报统计（`MatchAutomation:getSessionStats()`），以及五大子系统快捷总开关拨片。
+     2. **🤖 可控单位（Unit AI）**：绑定 `unitControl` 配置——总开关、`pilotMode` 切换（`boss_only` / `auto` / `manual_assist`）、索敌模式切换（`boss_first` / `flying_first` / `cluster_aoe` / `strongest` / `closest_to_base` / `nearest`）、走位模式（`stationary` / `leash_chase` / `kite`）、`leashRadius` / `aoeRadius` 数值输入、`saveUltForBoss` 开关，以及**「紧急退出当前操控（防卡选塔救援）」**按钮（调用 `Bridge:exitUnitControl()`）。
+     3. **⚡ 技能调度（Skills）**：
+        - `skillScheduler.enabled` 开关 + **一键导入预设模板按钮组**（调用 `SkillScheduler.getPresetTemplates()` 导入 Boss 进射程爆发、时停链错峰、高压波延迟开大、基地残血保命）；
+        - **可视化新建规则区**：支持手填单位名**或点击「从场上己方塔选择」快捷填入**、技能槽位、波次表达式（如 `"15, 20, 25-30"`）、波内延迟秒数、`requireBoss` / `requireEnemyInRange` 开关、`chainGroup`（`none` / `timestop` / `slow`）与冷却秒数，点击即可调用 `SkillScheduler:addRule`；
+        - 已配置规则列表：展示当前规则并支持单条启停切换与删除。
+     4. **🎬 宏与运营（Macro & Eco）**：
+        - 宏录制与回放：宏名输入框、「开始录制 / 停止保存」、已有宏列表选择、「开始回放 / 暂停恢复 / 停止」、`loopMacro` 开关、`playbackSpeed` 倍率、实时展示 `MacroEngine:getStatus()` 进度与等待原因（如等待波次/等待金钱）；支持「复制宏 JSON 到剪贴板」与「从 JSON 文本导入宏」。
+        - 智能经济运营：`autoUpgrade`、`prioritizeEconomy`（农场塔优先）、单位等级锁快捷配置（含一键锁 `DJ Woman = Lv.1` 与 `unlockCapsAtWave` 波次解锁）、`autoSellEconomyWave` 尾波卖钱塔设置。
+     5. **🔁 自动刷图（Auto-Farm）**：`automation.enabled`、`targetMap`、`targetDifficulty`、`autoSkipWave`、**`stopSkipOnBoss`（Boss 波停跳）**、`noSkipWaves`、`targetSpeed`（`Off`/`1x`/`2x`/`3x`）、`autoReplay` / `autoReturnLobby`、`general.antiAfk`、`lowGfx`（实时调用 `MatchAutomation:setLowGfx`）、`webhookUrl`。
+     6. **🛠️ 配置与调试（Profiles & Debug）**：
+        - Profile 存档管理（列表切换、输入新名称保存新方案、保存当前、删除自定义方案）；
+        - **Remote Sniffer 抓包面板**：开启/停止 `Bridge:startSniffer()`、刷新展示最近捕获的 Remote 路径与参数摘要、点击复制路径、清空抓包记录；
+        - **实时日志面板**（订阅 `Logger:subscribe` 展示最近日志并支持级别切换）与醒目的 **「完全卸载脚本（Unload）」** 按钮（调用 `App:unload()`）。
 
-3. **对局全自动刷图、防掉线与性能优化（`src/modules/match_automation.lua`）**
-   - **全自动对局流程**：
-     - 自动选图与选难度：按 `targetMap` / `targetDifficulty` 自动触发投票（带单局去重与节流）。
-     - **智能自动跳波（Smart Auto-Skip）**：开启 `autoSkipWave` 时自动跳波；支持 **`stopSkipOnBoss`**（场上存在存活 Boss 时自动停跳）、**`noSkipWaves`**（支持 `SkillScheduler.parseWaveSpec` 格式如 `"20, 25, 30"` 指定波次禁跳）以及 **`minBaseHpPercentToSkip`**（基地血量百分比过低时停跳稳血线）。
-     - **自动倍速维持**：按 `targetSpeed`（如 `1`/`2`/`3`）对比当前 `snap.gameSpeed`，不一致时自动调用 `Bridge:setGameSpeed`。
-     - **自动重开与跨局状态重置闭环**：监听 `"game:match_ended"`（或快照结算态），延迟 `endActionDelaySec` 后按配置执行 `replayMatch()` 或 `returnToLobby()`；当检测到新一局开始（波次从高波次回到 `0` 或 `1`）时，自动重置本局标记、调用 `skillScheduler:resetRuntimeState()`，且若配置了 `loopMacro = true` 则自动触发 `macroEngine:restartPlayback()`。
-   - **防挂机掉线（Anti-AFK）**：
-     - 当 `general.antiAfk == true` 时，监听 `Players.LocalPlayer.Idled` 事件（并支持周期性轻量保活兜底），安全调用 `VirtualUser` 或 `Bridge` 微输入防止 20 分钟挂机断线。
-   - **低配防闪退模式（Low-GFX / FPS Booster）**：
-     - 实现 `setLowGfx(enabled)`：开启时遍历并压制 `Workspace` 中特效实例（如 `ParticleEmitter`、`Trail`、`Beam`、`Explosion`、`Fire`、`Smoke`、`Sparkles` 的 `Enabled = false`），保存原始状态表以便 `setLowGfx(false)` 或 `unload()` 时干净还原。
-   - **挂机战报统计与可选 Webhook**：
-     - 维护 `getSessionStats()`（已刷场次、胜/负场数、累计净增 Credits、最近一局用时与波次）。
-     - 若配置了非空 `webhookUrl`，在对局结算时通过 `Env.HttpRequest` 发送 JSON 摘要通知（环境不支持或请求失败时仅打 `WARN` 日志，绝不中断挂机）。
-
-4. **配置扩展、入口集成与离线测试**
-   - 更新 `src/core/config.lua`：在保留 `macro` 与 `automation` 原有默认键基础上补充新增字段默认值（如 `loopMacro = true`、`maxRetries = 3`、`autoUpgrade = false`、`prioritizeEconomy = true`、`unitLevelCaps = {}`、`unlockCapsAtWave = 0`、`autoSellEconomyWave = 0`、`stopSkipOnBoss = true`、`noSkipWaves = ""`、`minBaseHpPercentToSkip = 30`、`targetSpeed = 0`、`endActionDelaySec = 2.0`、`lowGfx = false`、`webhookUrl = ""`）。
-   - 更新 `src/init.lua`：升级 `App.Version = "0.4.0"`，实例化并挂载 `App.MacroEngine` 与 `App.MatchAutomation`，接入 `App:start()` 与 `App:unload()`（确保 `unload()` 时停止录制/回放并还原 `LowGfx` 修改过的特效属性）。
+3. **v1.0.0 终版总装、文档完善与全链路验收测试**
+   - 更新 `src/init.lua`：将 `App.Version` 升级为 `"1.0.0"`，实例化并挂载 `App.UI`（支持 `bootOpts.headless == true` 时跳过挂载 GUI，默认在 `start()` 时创建并挂载 UI）；在 `App:unload()` 时确保调用 `UI:destroy()` 彻底销毁 `ScreenGui` 与所有输入连接，无任何界面残影。
+   - 更新 `README.md`：完善 `v1.0.0` 正式文档，包含：
+     - 一键执行方式（`loadstring(game:HttpGet("https://raw.githubusercontent.com/yuertnm-dev/skibi-defense/main/dist/skibi_defense.lua"))()`）与启动参数说明；
+     - 核心特性全景介绍（可控单位 AI、多维技能调度与时停链错峰、自适应塔防宏与 DJ Woman 锁级经济运营、智能防暴毙跳波挂机、内置抓包器）；
+     - 完整目录架构、本地构建打包（`python3 tools/bundle.py`）与离线回归测试（`lua5.1 tests/run_tests.lua`）指南。
    - 更新 `tests/mock_roblox.lua` 与 `tests/run_tests.lua`：
-     1. 宏录制（快照差分捕获放塔/升级/改优先/卖塔 + 地图锚点相对偏移）与 JSON 持久化读写测试；
-     2. 宏自适应回放（波次与金钱双等待、`towerTag` 跨局实例映射、以及自动触发 `UnitController:withControlSuspended` 让行下机放塔后恢复操控）测试；
-     3. 无宏智能运营（经济塔优先、`DJ Woman` Lv.1 锁级与到波解锁、尾波自动卖经济塔）测试；
-     4. 智能跳波保护（普通波跳波、Boss 在场或命中 `noSkipWaves` 自动停跳）与结算自动重开 + 新局宏/技能自动重置闭环测试；
-     5. Anti-AFK `Idled` 触发、Low-GFX 特效压制与还原、战报统计及 Webhook 安全发送/降级测试；
-     6. `v0.4.0` 单文件 `dist/skibi_defense.lua` 确定性构建与热重载卸载测试。
+     - 在离线 Mock 中补充 GUI 实例构造（`Instance.new` 支持 `ScreenGui`/`Frame`/`ScrollingFrame`/`TextButton`/`TextLabel`/`TextBox`/`UIListLayout`/`UICorner`/`UIStroke` 等属性与父子树操作）、`Color3`、`UDim2`、`Enum`、`UserInputService`、`gethui` 与 `setclipboard`。
+     - 新增端到端测试覆盖：
+       1. UI 安全挂载（`gethui` 优先及降级到 `PlayerGui`）、悬浮球与快捷键 `RightShift` 显隐切换（含 `TextBox` 聚焦防误触校验）；
+       2. UI 交互联动：通过 UI 控制器/回调触发开关更新 `Config`、一键导入技能预设模板、新建自定义技能规则、启停宏录制与 JSON 剪贴板导出、开启 Remote Sniffer 刷新记录；
+       3. `v1.0.0` 终版 `dist/skibi_defense.lua` 全链路热重载与一键 `Unload` 测试（确认卸载后 `ScreenGui.Parent == nil`、所有定时循环清零、Low-GFX 还原、Sniffer `__namecall` 原指针还原）。
 
 ---
 
@@ -69,8 +61,8 @@ Round: #4
 - `src/init.lua`
 - `src/core/env.lua`
 - `src/core/config.lua`
-- `src/modules/macro_engine.lua`
-- `src/modules/match_automation.lua`
+- `src/ui/components.lua`（可选）
+- `src/ui/main_window.lua`
 - `tests/mock_roblox.lua`
 - `tests/run_tests.lua`
 - `dist/skibi_defense.lua`
@@ -81,13 +73,15 @@ Round: #4
 ## 4. 硬约束（Hard Constraints）
 1. **绝对禁止触碰 `.mcp-trash/` 目录**。
 2. **严格保持 Lua 5.1 + Roblox Luau 双兼容语法**（严禁使用 `+=`、`continue` 或内联类型标注 `: Type`，所有源码与打包产物必须通过 `luac -p` 与 `lua5.1 tests/run_tests.lua`）。
-3. **非阻塞与幂等还原**：宏回放与结算延迟一律采用时间戳非阻塞状态机实现；`LowGfx` 压制过的特效属性必须在关闭或 `App:unload()` 时可还原。
-4. **确定性打包与报告**：完成后运行 `python3 tools/bundle.py` 更新 `dist/skibi_defense.lua`，覆写 `.handoff/report.md`（首行标注 `Round: #4`），提交并推送至 GitHub `main` 分支。
+3. **零外部运行时网络依赖**：UI 必须 100% 由仓库内源码原生渲染生成，严禁在脚本内部 `HttpGet` 任何第三方 UI 库链接。
+4. **干净卸载保证**：调用 `App:unload()` 或重复执行 `dist/skibi_defense.lua` 时，旧实例创建的 `ScreenGui`（含主窗口与迷你悬浮球）必须从父容器完全 `Destroy()`，不得出现双层悬浮球重叠。
+5. **确定性打包与报告**：完成后运行 `python3 tools/bundle.py` 生成最终 `v1.0.0` 版 `dist/skibi_defense.lua`，覆写 `.handoff/report.md`（首行标注 `Round: #5`），提交并推送至 GitHub `main` 分支。
 
 ---
 
 ## 5. 验收标准（`done_when`）
-- [ ] `src/modules/macro_engine.lua` 与 `src/modules/match_automation.lua` 实现完整，已挂载至 `App.MacroEngine` 与 `App.MatchAutomation`（`v0.4.0`）。
-- [ ] `luac -p` 零语法报错，`python3 tools/bundle.py --check` 通过且连续两次打包 SHA-256 一致。
-- [ ] `lua5.1 tests/run_tests.lua` 历史用例与 Round #4 新增的宏录制/回放、智能经济运营、挂机刷图闭环、Anti-AFK / Low-GFX 用例 100% 通过。
-- [ ] `.handoff/report.md` 首行标注 `Round: #4` 并推送至 `origin/main`，工作区干净且未触碰 `.mcp-trash/`。
+- [ ] `src/ui/` 全部 6 大标签页与迷你悬浮球实现完整，与底层全模块双向联动，已接入 `src/init.lua`（`v1.0.0`）。
+- [ ] `README.md` 已更新为清晰完整的 `v1.0.0` 使用与开发文档。
+- [ ] `luac -p` 全量源码与 `dist/skibi_defense.lua` 零语法报错，`python3 tools/bundle.py --check` 通过且连续构建 SHA-256 100% 一致。
+- [ ] `lua5.1 tests/run_tests.lua` 包含全部历史用例与本轮 UI + `v1.0.0` 端到端全链路测试，100% 通过。
+- [ ] `.handoff/report.md` 首行标注 `Round: #5` 并推送至 `origin/main`，工作区干净且未触碰 `.mcp-trash/`。
