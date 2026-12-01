@@ -12,12 +12,13 @@ local SkillScheduler = Import("modules/skill_scheduler")
 local UnitController = Import("modules/unit_controller")
 local MacroEngine = Import("modules/macro_engine")
 local MatchAutomation = Import("modules/match_automation")
+local MainWindow = Import("ui/main_window")
 
 local App = {}
 App.__index = App
 
 App.Name = "SkibiDefense"
-App.Version = "0.4.0"
+App.Version = "1.0.0"
 
 --- Known Skibi Defense PlaceIds imported from game/constants.
 --- PlaceId 0 represents offline / Roblox Studio testing environments.
@@ -165,14 +166,6 @@ function App.bootstrap(opts)
         unitController = unitController,
     })
 
-    eventBus:addCleanup(function()
-        matchAutomation:destroy()
-        macroEngine:destroy()
-        skillScheduler:destroy()
-        unitController:destroy()
-        bridge:destroy()
-    end, "combat_macro_automation_and_bridge_cleanup")
-
     local self = setmetatable({
         Name = App.Name,
         Version = App.Version,
@@ -180,6 +173,7 @@ function App.bootstrap(opts)
         DevMode = devMode,
         StrictPlaceCheck = bootOpts.strictPlaceCheck == true,
         AutoScan = bootOpts.autoScan ~= false,
+        Headless = bootOpts.headless == true,
         State = "initialized",
         Env = Env,
         Logger = logger,
@@ -192,7 +186,33 @@ function App.bootstrap(opts)
         UnitController = unitController,
         MacroEngine = macroEngine,
         MatchAutomation = matchAutomation,
+        UI = nil,
     }, App)
+
+    -- Step 9: Initialize Native Adaptive UI Controller
+    local ui = MainWindow.new({
+        app = self,
+        env = Env,
+        logger = logger,
+        eventBus = eventBus,
+        config = config,
+        scanner = scanner,
+        bridge = bridge,
+        skillScheduler = skillScheduler,
+        unitController = unitController,
+        macroEngine = macroEngine,
+        matchAutomation = matchAutomation,
+    })
+    self.UI = ui
+
+    eventBus:addCleanup(function()
+        ui:destroy()
+        matchAutomation:destroy()
+        macroEngine:destroy()
+        skillScheduler:destroy()
+        unitController:destroy()
+        bridge:destroy()
+    end, "combat_macro_automation_ui_and_bridge_cleanup")
 
     Env.SetInstance(self)
     return self
@@ -239,6 +259,9 @@ function App:start()
     if self.MatchAutomation then
         self.MatchAutomation:start()
     end
+    if not self.Headless and self.UI then
+        self.UI:mount()
+    end
 
     self.Logger:info("Init", "%s v%s started (%s)", self.Name, self.Version, reason)
     self.EventBus:emit("app:started", {
@@ -261,6 +284,12 @@ function App:unload()
 
     if self.EventBus and not self.EventBus:isDestroyed() then
         self.EventBus:emit("app:unloading", { version = self.Version })
+    end
+
+    if self.UI then
+        pcall(function()
+            self.UI:destroy()
+        end)
     end
 
     if self.MatchAutomation then

@@ -1952,14 +1952,219 @@ runTest("MatchAutomation: Anti-AFK Idled, Low-GFX suppress/restore & Webhook sen
 end)
 
 --------------------------------------------------------------------------------
--- Bundle Integration Tests (dist/skibi_defense.lua v0.4.0)
+-- Round #5: Native Adaptive UI & v1.0.0 End-to-End Tests
 --------------------------------------------------------------------------------
 
-runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation modules, LowGfx restore & hot-reload unload", function()
+runTest("UI: secure mount (gethui priority & PlayerGui fallback), floating pill & RightShift toggle with TextBox focus guard", function()
+    -- 1. gethui priority
+    local ctx1 = MockRoblox.install({ withGethui = true, withCoreGui = true, withClipboard = true })
+    local Import1 = MockRoblox.createImport("src")
+    local Env1 = Import1("core/env")
+    local Logger1 = Import1("core/logger")
+    local EventBus1 = Import1("core/event_bus")
+    local Config1 = Import1("core/config")
+    local MainWindow1 = Import1("ui/main_window")
+
+    local caps1 = Env1.ProbeCapabilities()
+    assertTrue(caps1.gethui, "ProbeCapabilities detects gethui")
+    assertTrue(caps1.clipboard, "ProbeCapabilities detects clipboard")
+    assertEqual(Env1.GetSecureGuiParent(), ctx1.huiContainer, "GetSecureGuiParent prioritizes gethui over CoreGui/PlayerGui")
+
+    local okClip = Env1.SetClipboard("hello_clip")
+    assertTrue(okClip, "Env.SetClipboard succeeds")
+    assertEqual(ctx1.clipboardHistory[1], "hello_clip", "clipboard recorded text")
+
+    local bus1 = EventBus1.new()
+    local cfg1 = Config1.new({ env = Env1, eventBus = bus1 })
+    local ui1 = MainWindow1.new({
+        env = Env1,
+        logger = Logger1.new({ silent = true }),
+        eventBus = bus1,
+        config = cfg1,
+    })
+    local okMount = ui1:mount()
+    assertTrue(okMount, "UI mounted cleanly")
+    local gui1 = ui1:getScreenGui()
+    assertNotNil(gui1, "ScreenGui created")
+    assertEqual(gui1.Parent, ctx1.huiContainer, "ScreenGui mounted under gethui container")
+    assertTrue(ui1:isVisible(), "MainWindow starts visible")
+
+    -- Minimize -> floating pill shown
+    ui1:getControl("minimizeBtn").trigger()
+    assertFalse(ui1:isVisible(), "MainWindow hidden after minimize")
+    assertTrue(gui1:FindFirstChild("FloatingPill").Visible, "FloatingPill visible while minimized")
+
+    -- Tap floating pill -> MainWindow restored
+    gui1:FindFirstChild("FloatingPill").MouseButton1Click:Fire()
+    assertTrue(ui1:isVisible(), "MainWindow restored via FloatingPill click")
+    assertFalse(gui1:FindFirstChild("FloatingPill").Visible, "FloatingPill hidden while window visible")
+
+    -- RightShift hotkey toggles visibility
+    local rsInput = { UserInputType = Enum.UserInputType.Keyboard, KeyCode = Enum.KeyCode.RightShift }
+    ctx1.userInputService.InputBegan:Fire(rsInput, false)
+    assertFalse(ui1:isVisible(), "RightShift hides MainWindow")
+
+    -- RightShift ignored when gameProcessedEvent == true
+    ctx1.userInputService.InputBegan:Fire(rsInput, true)
+    assertFalse(ui1:isVisible(), "RightShift ignored when gameProcessedEvent is true")
+
+    -- RightShift ignored when a TextBox is focused
+    local dummyBox = Instance.new("TextBox")
+    ctx1.userInputService:SetFocusedTextBox(dummyBox)
+    ctx1.userInputService.InputBegan:Fire(rsInput, false)
+    assertFalse(ui1:isVisible(), "RightShift ignored when TextBox is focused")
+
+    -- Clear focus -> RightShift restores window
+    ctx1.userInputService:SetFocusedTextBox(nil)
+    ctx1.userInputService.InputBegan:Fire(rsInput, false)
+    assertTrue(ui1:isVisible(), "RightShift restores MainWindow when TextBox unfocused")
+
+    ui1:destroy()
+    assertNil(gui1.Parent, "ScreenGui detached on destroy")
+    bus1:destroy()
+
+    -- 2. Fallback to PlayerGui when gethui and CoreGui unavailable + clipboard graceful error
+    local ctx2 = MockRoblox.install({ withGethui = false, withCoreGui = false, withClipboard = false })
+    local Import2 = MockRoblox.createImport("src")
+    local Env2 = Import2("core/env")
+    local caps2 = Env2.ProbeCapabilities()
+    assertFalse(caps2.gethui, "gethui absent")
+    assertFalse(caps2.clipboard, "clipboard absent")
+    local okNoClip, clipErr = Env2.SetClipboard("x")
+    assertFalse(okNoClip, "SetClipboard returns false when unsupported")
+    assertEqual(clipErr, "clipboard not supported", "SetClipboard returns expected error message")
+    assertEqual(Env2.GetSecureGuiParent(), ctx2.playerGui, "GetSecureGuiParent falls back to PlayerGui")
+end)
+
+runTest("UI: 6-tab interactive bindings (Config, skill presets/rules, macro record + clipboard JSON, Sniffer)", function()
+    local ctx = MockRoblox.install({
+        withGethui = true,
+        withClipboard = true,
+        withHookMetamethod = true,
+        withExecutorFS = false,
+    })
+    local Import = MockRoblox.createImport("src")
+    local Env = Import("core/env")
+    local Logger = Import("core/logger")
+    local EventBus = Import("core/event_bus")
+    local Config = Import("core/config")
+    local StateScanner = Import("game/state_scanner")
+    local ActionBridge = Import("game/action_bridge")
+    local SkillScheduler = Import("modules/skill_scheduler")
+    local UnitController = Import("modules/unit_controller")
+    local MacroEngine = Import("modules/macro_engine")
+    local MatchAutomation = Import("modules/match_automation")
+    local MainWindow = Import("ui/main_window")
+
+    Env.ProbeCapabilities()
+    local bus = EventBus.new()
+    local logger = Logger.new({ silent = true })
+    local cfg = Config.new({ env = Env, logger = logger, eventBus = bus })
+    local clockVal = 10
+    local clockFn = function() return clockVal end
+
+    -- Populate field tower + remote for testing
+    local towersFolder = ctx.createInstance("Folder", "Towers")
+    local clk = ctx.createInstance("Model", "Ultimate Clockman", { Position = MockRoblox.Vector3.new(10, 0, 10) })
+    clk:SetAttribute("Id", "clk_ui_1")
+    clk:SetAttribute("Owner", "LocalTester")
+    towersFolder:AddChild(clk)
+    ctx.workspace:AddChild(towersFolder)
+
+    local remotes = ctx.createInstance("Folder", "Remotes")
+    local testRem = ctx.createRemoteEvent("AbilityCast")
+    remotes:AddChild(testRem)
+    ctx.replicatedStorage:AddChild(remotes)
+
+    local scanner = StateScanner.new({ env = Env, logger = logger, eventBus = bus, config = cfg, clock = clockFn })
+    local bridge = ActionBridge.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner, clock = clockFn })
+    local skills = SkillScheduler.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, clock = clockFn })
+    local unitCtrl = UnitController.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, clock = clockFn })
+    local macro = MacroEngine.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, unitController = unitCtrl, clock = clockFn })
+    local auto = MatchAutomation.new({ env = Env, logger = logger, eventBus = bus, config = cfg, scanner = scanner, bridge = bridge, skillScheduler = skills, macroEngine = macro, unitController = unitCtrl, clock = clockFn })
+
+    scanner:scan()
+    local ui = MainWindow.new({
+        env = Env,
+        logger = logger,
+        eventBus = bus,
+        config = cfg,
+        scanner = scanner,
+        bridge = bridge,
+        skillScheduler = skills,
+        unitController = unitCtrl,
+        macroEngine = macro,
+        matchAutomation = auto,
+    })
+    assertTrue(ui:mount(), "UI mounted")
+
+    -- 1. Toggle updates Config
+    ui:getControl("dash_unitControl").trigger()
+    assertTrue(cfg:get("unitControl.enabled"), "Dashboard quick toggle enables unitControl.enabled in Config")
+    assertTrue(ui:getControl("unit_enabled").getValue(), "Unit tab toggle synced with Dashboard toggle")
+
+    -- 2. One-click import preset template + pick field tower + create custom skill rule
+    ui:selectTab("skills")
+    ui:getControl("skill_importAllPresets").trigger()
+    assertEqual(#skills:getRules(), 4, "Imported all 4 skill preset templates")
+
+    ui:getControl("skill_pickTower").trigger()
+    assertEqual(ui:getControl("skill_unitName").getValue(), "Ultimate Clockman", "Picked field tower name into builder")
+    ui:getControl("skill_ability").setValue("TimeStop", true)
+    ui:getControl("skill_waves").setValue("15, 20, 25-30", true)
+    ui:getControl("skill_chainGroup").selectOption("timestop", true)
+    ui:getControl("skill_addRule").trigger()
+    assertEqual(#skills:getRules(), 5, "Custom skill rule added via UI builder")
+
+    -- 3. Macro recording start/stop & JSON clipboard export
+    ui:selectTab("macro")
+    ui:getControl("macro_nameInput").setValue("ui_test_macro", true)
+    ui:getControl("macro_recordToggle").trigger()
+    assertTrue(macro:isRecording(), "Macro recording started from UI")
+    macro:recordStep({ action = "place", unitName = "Dancing Camera", wave = 1 })
+    ui:getControl("macro_recordToggle").trigger()
+    assertFalse(macro:isRecording(), "Macro recording stopped and saved from UI")
+
+    ui:getControl("macro_exportBtn").trigger()
+    assertEqual(#ctx.clipboardHistory, 1, "Macro JSON copied to clipboard")
+    assertTrue(ctx.clipboardHistory[1]:find("Dancing Camera", 1, true) ~= nil, "Clipboard JSON contains recorded unit")
+
+    -- DJ Woman lock button
+    ui:getControl("eco_lockDjBtn").trigger()
+    local caps = cfg:get("macro.unitLevelCaps", {})
+    assertEqual(caps["DJ Woman"], 1, "One-click DJ Woman Lv.1 lock updated Config")
+
+    -- 4. Remote Sniffer toggle & refresh
+    ui:selectTab("profiles")
+    ui:getControl("sniffer_toggleBtn").trigger()
+    assertTrue(bridge:isSnifferActive(), "Sniffer started via UI")
+    testRem:FireServer("clk_ui_1", "TimeStop")
+    ui:getControl("sniffer_refreshBtn").trigger()
+    local snifferRows = ui:getControl("sniffer_rows")
+    assertNotNil(snifferRows[1], "Sniffer UI row rendered for captured Remote")
+    snifferRows[1].trigger()
+    assertTrue(ctx.clipboardHistory[2]:find("AbilityCast", 1, true) ~= nil, "Clicking sniffer row copies Remote path to clipboard")
+
+    ui:destroy()
+    auto:destroy()
+    macro:destroy()
+    skills:destroy()
+    unitCtrl:destroy()
+    bridge:destroy()
+    bus:destroy()
+end)
+
+--------------------------------------------------------------------------------
+-- Bundle Integration Tests (dist/skibi_defense.lua v1.0.0)
+--------------------------------------------------------------------------------
+
+runTest("dist/skibi_defense.lua: v1.0.0 standalone load, UI mount, hot-reload & clean Unload", function()
     local ctx = MockRoblox.install({
         placeId = 14279693118,
         withExecutorFS = false,
         withHookMetamethod = true,
+        withGethui = true,
+        withClipboard = true,
     })
     ctx.genv.__SKIBI_DEFENSE_BOOT_OPTS = { silent = true }
 
@@ -1972,7 +2177,7 @@ runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation module
 
     local app1 = chunk1()
     assertNotNil(app1, "bundle returns App instance")
-    assertEqual(app1.Version, "0.4.0", "App.Version is 0.4.0")
+    assertEqual(app1.Version, "1.0.0", "App.Version is 1.0.0")
     assertEqual(app1.State, "running", "App #1 is running")
     assertNotNil(app1.Constants, "App.Constants exposed")
     assertNotNil(app1.Scanner, "App.Scanner exposed")
@@ -1981,6 +2186,11 @@ runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation module
     assertNotNil(app1.UnitController, "App.UnitController exposed")
     assertNotNil(app1.MacroEngine, "App.MacroEngine exposed")
     assertNotNil(app1.MatchAutomation, "App.MatchAutomation exposed")
+    assertNotNil(app1.UI, "App.UI exposed")
+    assertTrue(app1.UI:isMounted(), "App #1 UI mounted automatically")
+    local gui1 = app1.UI:getScreenGui()
+    assertNotNil(gui1, "App #1 ScreenGui exists")
+    assertEqual(gui1.Parent, ctx.huiContainer, "App #1 ScreenGui mounted in gethui")
     assertEqual(ctx.genv.__SKIBI_DEFENSE_INSTANCE, app1, "App #1 mounted on getgenv()")
 
     -- Enable LowGfx, start sniffer, attach connection/loop on App #1
@@ -2006,6 +2216,8 @@ runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation module
     assertNotNil(app2, "App #2 created")
     assertTrue(app2 ~= app1, "App #2 is a fresh instance")
     assertEqual(app1.State, "unloaded", "App #1 automatically unloaded on re-execute")
+    assertNil(gui1.Parent, "App #1 ScreenGui completely destroyed on hot-reload")
+    assertEqual(#ctx.huiContainer:GetChildren(), 1, "No duplicate ScreenGui/pill overlap after hot-reload")
     assertTrue(spark.Enabled, "LowGfx effect restored on App #1 hot-reload unload")
     assertFalse(conn.Connected, "App #1 connection disconnected")
     assertTrue(cleanupRan, "App #1 cleanup executed")
@@ -2014,9 +2226,27 @@ runTest("dist/skibi_defense.lua: v0.4.0 standalone load, macro/automation module
     assertEqual(app2.State, "running", "App #2 is running")
     assertEqual(ctx.genv.__SKIBI_DEFENSE_INSTANCE, app2, "getgenv() now points to App #2")
 
-    app2:unload()
-    assertEqual(app2.State, "unloaded", "App #2 unloaded")
+    -- Test one-click Unload button on App #2
+    local gui2 = app2.UI:getScreenGui()
+    app2.MatchAutomation:setLowGfx(true)
+    assertTrue(app2.Bridge:startSniffer(20), "sniffer started on App #2")
+    app2.UI:getControl("unloadBtn").trigger()
+
+    assertEqual(app2.State, "unloaded", "App #2 unloaded via UI Unload button")
+    assertNil(gui2.Parent, "App #2 ScreenGui.Parent == nil after Unload")
+    assertEqual(#ctx.huiContainer:GetChildren(), 0, "Zero residual GUIs after Unload")
+    assertEqual(ctx.scheduler:pendingCount(), 0, "All scheduled loops cleared after Unload")
+    assertTrue(spark.Enabled, "LowGfx restored after Unload")
+    assertEqual(ctx.hookState.currentNamecall, ctx.hookState.originalNamecall, "Sniffer __namecall restored after Unload")
     assertNil(ctx.genv.__SKIBI_DEFENSE_INSTANCE, "global instance slot cleared")
+
+    -- Verify bootOpts.headless == true skips UI mounting
+    ctx.genv.__SKIBI_DEFENSE_BOOT_OPTS = { silent = true, headless = true }
+    local chunk3 = assert(loadfile("dist/skibi_defense.lua"))
+    local app3 = chunk3()
+    assertFalse(app3.UI:isMounted(), "headless = true skips GUI mount")
+    assertEqual(#ctx.huiContainer:GetChildren(), 0, "No ScreenGui mounted in headless mode")
+    app3:unload()
 end)
 
 runTest("init: PlaceId strict check rejects unknown place unless devMode enabled", function()

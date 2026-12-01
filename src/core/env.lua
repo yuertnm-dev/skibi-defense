@@ -174,6 +174,85 @@ function Env.HttpRequest(reqTable)
     return true, res
 end
 
+local function getClipboardFunction()
+    local genv = Env.GetGlobalEnv()
+    local sources = { genv, _G }
+    for i = 1, #sources do
+        local src = sources[i]
+        if type(src) == "table" then
+            if type(src.setclipboard) == "function" then
+                return src.setclipboard
+            end
+            if type(src.toclipboard) == "function" then
+                return src.toclipboard
+            end
+        end
+    end
+    return nil
+end
+
+--- Copies text to the system clipboard using the executor's clipboard API.
+--- Gracefully returns (false, "clipboard not supported") when unavailable.
+--- @param text string
+--- @return boolean, string|nil
+function Env.SetClipboard(text)
+    local fn = getClipboardFunction()
+    if type(fn) ~= "function" then
+        return false, "clipboard not supported"
+    end
+    local ok, err = pcall(fn, tostring(text or ""))
+    if not ok then
+        return false, tostring(err)
+    end
+    return true, nil
+end
+
+--- Safely resolves the best available GUI container parent in priority order:
+--- gethui() -> CoreGui -> LocalPlayer.PlayerGui -> nil.
+--- @return any|nil
+function Env.GetSecureGuiParent()
+    local gethuiFn = getGlobalFunction("gethui")
+    if type(gethuiFn) == "function" then
+        local ok, container = pcall(gethuiFn)
+        if ok and container ~= nil then
+            return container
+        end
+    end
+
+    local coreGui = Env.GetService("CoreGui")
+    if coreGui ~= nil then
+        local ok = pcall(function()
+            return coreGui.Name
+        end)
+        if ok then
+            return coreGui
+        end
+    end
+
+    local players = Env.GetService("Players")
+    if players ~= nil then
+        local okLp, lp = pcall(function()
+            return players.LocalPlayer
+        end)
+        if okLp and lp ~= nil then
+            local okPg, pg = pcall(function()
+                if type(lp.FindFirstChild) == "function" then
+                    local found = lp:FindFirstChild("PlayerGui")
+                    if found ~= nil then
+                        return found
+                    end
+                end
+                return lp.PlayerGui
+            end)
+            if okPg and pg ~= nil then
+                return pg
+            end
+        end
+    end
+
+    return nil
+end
+
 --- Probes executor and Roblox service capabilities and populates Env.Capabilities.
 --- @return table
 function Env.ProbeCapabilities()
@@ -199,6 +278,8 @@ function Env.ProbeCapabilities()
 
     Env.Capabilities = {
         getgenv = hasGetgenv,
+        gethui = hasGlobalFunction("gethui"),
+        clipboard = getClipboardFunction() ~= nil,
         filesystem = hasFs,
         httpService = hasHttpJson,
         httpRequest = getHttpRequestFunction() ~= nil,

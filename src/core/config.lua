@@ -83,6 +83,10 @@ Config.DEFAULT_SCHEMA = {
             x = 80,
             y = 80,
         },
+        pillPosition = {
+            x = 24,
+            y = 160,
+        },
     },
     scanner = {
         interval = 0.25,

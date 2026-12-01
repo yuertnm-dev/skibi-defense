@@ -53,18 +53,135 @@ function MockRoblox.CFrame.new(x, y, z)
     }
 end
 
+MockRoblox.Color3 = {
+    fromRGB = function(r, g, b)
+        return { R = (r or 0) / 255, G = (g or 0) / 255, B = (b or 0) / 255 }
+    end,
+    new = function(r, g, b)
+        return { R = r or 0, G = g or 0, B = b or 0 }
+    end,
+}
+
+MockRoblox.UDim = {
+    new = function(scale, offset)
+        return { Scale = scale or 0, Offset = offset or 0 }
+    end,
+}
+
+MockRoblox.UDim2 = {
+    new = function(sx, ox, sy, oy)
+        return {
+            X = { Scale = sx or 0, Offset = ox or 0 },
+            Y = { Scale = sy or 0, Offset = oy or 0 },
+        }
+    end,
+}
+
+local function createEnumGroup(groupName)
+    return setmetatable({}, {
+        __index = function(tbl, itemName)
+            local item = { Name = itemName, EnumType = groupName }
+            setmetatable(item, {
+                __tostring = function()
+                    return "Enum." .. groupName .. "." .. itemName
+                end,
+            })
+            rawset(tbl, itemName, item)
+            return item
+        end,
+    })
+end
+
+MockRoblox.Enum = setmetatable({}, {
+    __index = function(tbl, groupName)
+        local grp = createEnumGroup(groupName)
+        rawset(tbl, groupName, grp)
+        return grp
+    end,
+})
+
 --------------------------------------------------------------------------------
 -- Mock Instance Tree
 --------------------------------------------------------------------------------
 
+local createSignal
+
+local GUI_CLASSES = {
+    ScreenGui = true,
+    Frame = true,
+    ScrollingFrame = true,
+    TextButton = true,
+    TextLabel = true,
+    TextBox = true,
+    UIListLayout = true,
+    UICorner = true,
+    UIStroke = true,
+    UIPadding = true,
+}
+
 local function createInstance(className, name, props)
+    local parentRef = nil
     local inst = {
         ClassName = className or "Folder",
-        Name = name or "Instance",
-        Parent = nil,
+        Name = name or (className or "Instance"),
         _children = {},
         _attributes = {},
+        _destroyed = false,
     }
+
+    if GUI_CLASSES[inst.ClassName] then
+        inst.Visible = true
+        inst.Text = ""
+        inst.Position = MockRoblox.UDim2.new(0, 0, 0, 0)
+        inst.Size = MockRoblox.UDim2.new(0, 0, 0, 0)
+        inst.InputBegan = createSignal()
+        inst.InputChanged = createSignal()
+        inst.InputEnded = createSignal()
+        if inst.ClassName == "TextButton" then
+            inst.MouseButton1Click = createSignal()
+        elseif inst.ClassName == "TextBox" then
+            inst.FocusLost = createSignal()
+        end
+    end
+
+    local function detachFromParent()
+        if parentRef ~= nil and type(parentRef._children) == "table" then
+            for i = 1, #parentRef._children do
+                if parentRef._children[i] == inst then
+                    table.remove(parentRef._children, i)
+                    break
+                end
+            end
+        end
+        parentRef = nil
+    end
+
+    local function setParent(newParent)
+        if newParent == parentRef then
+            return
+        end
+        detachFromParent()
+        parentRef = newParent
+        if newParent ~= nil and type(newParent._children) == "table" then
+            newParent._children[#newParent._children + 1] = inst
+        end
+    end
+
+    setmetatable(inst, {
+        __index = function(_, key)
+            if key == "Parent" then
+                return parentRef
+            end
+            return nil
+        end,
+        __newindex = function(tbl, key, value)
+            if key == "Parent" then
+                setParent(value)
+                return
+            end
+            rawset(tbl, key, value)
+        end,
+    })
 
     if type(props) == "table" then
         for k, v in pairs(props) do
@@ -74,19 +191,33 @@ local function createInstance(className, name, props)
 
     function inst:AddChild(child)
         child.Parent = self
-        self._children[#self._children + 1] = child
         return child
     end
 
     function inst:RemoveChild(child)
         for i = 1, #self._children do
             if self._children[i] == child then
-                table.remove(self._children, i)
                 child.Parent = nil
                 return true
             end
         end
         return false
+    end
+
+    function inst:Destroy()
+        if self._destroyed then
+            return
+        end
+        self._destroyed = true
+        local kids = self:GetChildren()
+        for i = 1, #kids do
+            if type(kids[i].Destroy) == "function" then
+                kids[i]:Destroy()
+            else
+                kids[i].Parent = nil
+            end
+        end
+        self.Parent = nil
     end
 
     function inst:GetChildren()
@@ -165,7 +296,7 @@ MockRoblox.createInstance = createInstance
 -- Mock Signal & Connection (RBXScriptSignal / RBXScriptConnection)
 --------------------------------------------------------------------------------
 
-local function createSignal()
+createSignal = function()
     local signal = {
         _listeners = {},
         _nextId = 1,
@@ -398,6 +529,9 @@ local MANAGED_GLOBALS = {
     "game",
     "task",
     "getgenv",
+    "gethui",
+    "setclipboard",
+    "toclipboard",
     "isfolder",
     "makefolder",
     "isfile",
@@ -414,6 +548,11 @@ local MANAGED_GLOBALS = {
     "fluxus",
     "Vector3",
     "CFrame",
+    "Color3",
+    "UDim",
+    "UDim2",
+    "Enum",
+    "Instance",
     "Import",
 }
 
@@ -436,6 +575,19 @@ function MockRoblox.install(opts)
 
     _G.Vector3 = MockRoblox.Vector3
     _G.CFrame = MockRoblox.CFrame
+    _G.Color3 = MockRoblox.Color3
+    _G.UDim = MockRoblox.UDim
+    _G.UDim2 = MockRoblox.UDim2
+    _G.Enum = MockRoblox.Enum
+    _G.Instance = {
+        new = function(className, parent)
+            local obj = createInstance(className, className)
+            if parent ~= nil then
+                obj.Parent = parent
+            end
+            return obj
+        end,
+    }
 
     local genv = {}
     _G.getgenv = function()
@@ -521,17 +673,56 @@ function MockRoblox.install(opts)
         antiAfk = {},
     }
     local httpRequests = {}
+    local clipboardHistory = {}
+    local focusedTextBox = nil
+    local userInputService = {
+        Name = "UserInputService",
+        InputBegan = createSignal(),
+        InputChanged = createSignal(),
+        InputEnded = createSignal(),
+        GetFocusedTextBox = function()
+            return focusedTextBox
+        end,
+        SetFocusedTextBox = function(_, tb)
+            focusedTextBox = tb
+        end,
+    }
+    local coreGui = nil
+    if opts.withCoreGui then
+        coreGui = createInstance("CoreGui", "CoreGui")
+    end
+    local huiContainer = nil
+    if opts.withGethui then
+        huiContainer = createInstance("Folder", "HiddenUI")
+        _G.gethui = function()
+            return huiContainer
+        end
+    end
+    if opts.withClipboard then
+        local clipFn = function(txt)
+            clipboardHistory[#clipboardHistory + 1] = tostring(txt)
+        end
+        if opts.clipboardProvider == "toclipboard" then
+            _G.toclipboard = clipFn
+        else
+            _G.setclipboard = clipFn
+        end
+    end
+
     local services = {
         Workspace = workspace,
         ReplicatedStorage = replicatedStorage,
         Players = players,
+        UserInputService = userInputService,
+        CoreGui = coreGui,
     }
 
     if opts.withVirtualInput ~= false then
         services.VirtualInputManager = {
             Name = "VirtualInputManager",
             SendKeyEvent = function(_, isDown, keyCode, _isRepeated, _target)
-                inputLog.keys[#inputLog.keys + 1] = { isDown = isDown, key = tostring(keyCode) }
+                local keyStr = (type(keyCode) == "table" and keyCode.Name ~= nil) and tostring(keyCode.Name) or tostring(keyCode)
+                inputLog.keys[#inputLog.keys + 1] = { isDown = isDown, key = keyStr }
             end,
             SendMouseButtonEvent = function(_, x, y, btn, isDown)
                 inputLog.clicks[#inputLog.clicks + 1] = { x = x, y = y, button = btn, isDown = isDown }
@@ -624,6 +815,10 @@ function MockRoblox.install(opts)
         players = players,
         localPlayer = localPlayer,
         playerGui = playerGui,
+        coreGui = coreGui,
+        huiContainer = huiContainer,
+        userInputService = userInputService,
+        clipboardHistory = clipboardHistory,
         inputLog = inputLog,
         httpRequests = httpRequests,
         hookState = hookState,
